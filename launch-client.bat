@@ -23,6 +23,36 @@ if defined FOUND_JDK (
     echo [USOE] INFO: JDK 21 non detecte automatiquement ; utilisation du Java present dans PATH.
 )
 
+REM Check whether Rust (cargo) is installed; if not, reuse or fetch the SHA-256 verified prebuilt usoe_ffi.dll
+set "GRADLE_RUST_FLAG="
+where cargo >nul 2>&1
+if errorlevel 1 (
+    set "GRADLE_RUST_FLAG=-PskipRustBuild=true"
+    if not exist "%SCRIPT_DIR%target\release\usoe_ffi.dll" (
+        echo [USOE] Rust (cargo) non detecte : telechargement de usoe_ffi.dll precompilee (v0.1.0-alpha)...
+        powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+            "$ErrorActionPreference='Stop';" ^
+            "$dir = Join-Path '%SCRIPT_DIR%' 'target\release';" ^
+            "New-Item -ItemType Directory -Force -Path $dir | Out-Null;" ^
+            "$dll = Join-Path $dir 'usoe_ffi.dll';" ^
+            "$sha = Join-Path $dir 'usoe_ffi.dll.sha256';" ^
+            "$base = 'https://github.com/CameleonGamer/ShaderUltimateLoader/releases/download/v0.1.0-alpha';" ^
+            "Invoke-WebRequest -Uri \"$base/usoe_ffi.dll\" -OutFile $dll -UseBasicParsing;" ^
+            "Invoke-WebRequest -Uri \"$base/usoe_ffi.dll.sha256\" -OutFile $sha -UseBasicParsing;" ^
+            "$expected = (Get-Content $sha -Raw).Trim().ToLower();" ^
+            "$actual = (Get-FileHash -Path $dll -Algorithm SHA256).Hash.ToLower();" ^
+            "if ($actual -ne $expected) { Remove-Item $dll -Force; throw \"SHA-256 mismatch: expected $expected, got $actual\" }" ^
+            "Write-Host \"[USOE] usoe_ffi.dll verifiee (SHA-256 OK: $($actual.Substring(0,16))...)\""
+        if errorlevel 1 (
+            echo [USOE] ERREUR: echec du telechargement ou verification SHA-256 de usoe_ffi.dll.
+            pause
+            exit /b 1
+        )
+    ) else (
+        echo [USOE] Rust (cargo) non detecte : reutilisation de target\release\usoe_ffi.dll existante.
+    )
+)
+
 echo [USOE] Lancement du client Minecraft 1.21.4 (Iris + Sodium + USOE)...
 echo [USOE] Commandes en jeu :
 echo   /usoe status
@@ -31,7 +61,7 @@ echo   /usoe cache on  ^&  /usoe cache stats
 echo   /usoe lod auto  ^|  /usoe profile  ^|  /usoe verify
 echo.
 
-call "%SCRIPT_DIR%gradlew.bat" :minecraft-mod:versions:1.21.4:runClient --no-daemon
+call "%SCRIPT_DIR%gradlew.bat" :minecraft-mod:versions:1.21.4:runClient --no-daemon %GRADLE_RUST_FLAG%
 set "EXIT_CODE=%ERRORLEVEL%"
 
 echo.
