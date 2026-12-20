@@ -10,7 +10,8 @@
     "CompositeRendererCacheMixin",
     "ShadowCompositeCacheMixin",
     "ShadowRendererCacheMixin",
-    "IrisPipelineShadowCacheMixin"
+    "IrisPipelineShadowCacheMixin",
+    "IrisRenderSystemImageGuardMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -86,6 +86,9 @@ public final class UsoeClientMod implements ClientModInitializer {
             if (nativeInitialized && config.lightInGameObservationEnabled()) {
                 observeActiveShaderpack();
             }
+            if (nativeInitialized) {
+                ShaderLodController.onClientTick();
+            }
         });
 
         ClientChunkEvents.CHUNK_LOAD.register((world, chunk) -> {
@@ -230,6 +233,22 @@ public final class UsoeClientMod implements ClientModInitializer {
 
     public static double getLastGpuFrameMs() {
         return TIMER_PROBE.getLastMeasuredMs();
+    }
+
+    public static double getGpuFrameAvgMs() {
+        return TIMER_PROBE.getAvgMs();
+    }
+
+    public static double getGpuFrameP99Ms() {
+        return TIMER_PROBE.getP99Ms();
+    }
+
+    public static double getGpuFrameMaxMs() {
+        return TIMER_PROBE.getMaxMs();
+    }
+
+    public static boolean isMoreCullingLoaded() {
+        return FabricLoader.getInstance().isModLoaded("moreculling");
     }
 
     public static boolean isNativeInitialized() {

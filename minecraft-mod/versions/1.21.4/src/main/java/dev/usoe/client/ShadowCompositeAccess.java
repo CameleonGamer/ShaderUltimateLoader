@@ -12,5 +12,7 @@ public interface ShadowCompositeAccess {
 
     Set<Integer> usoe$getCustomImageIds();
 
+    Set<Integer> usoe$getDoubleBuffered3dImageIds();
+
     boolean usoe$hasAnyClearedCustomImages();
 }

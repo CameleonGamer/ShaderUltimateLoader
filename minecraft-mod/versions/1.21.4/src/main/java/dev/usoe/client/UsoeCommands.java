@@ -55,16 +55,20 @@ public final class UsoeCommands {
                 .executes(ctx -> {
                     FabricClientCommandSource src = ctx.getSource();
                     double gpuMs = UsoeClientMod.getLastGpuFrameMs();
-                    String fpsEst = gpuMs > 0.001 ? String.format("%.1f", 1000.0 / gpuMs) : "n/a";
+                    double avgMs = UsoeClientMod.getGpuFrameAvgMs();
+                    double p99Ms = UsoeClientMod.getGpuFrameP99Ms();
+                    String fpsEst = avgMs > 0.001 ? String.format("%.1f", 1000.0 / avgMs) : (gpuMs > 0.001 ? String.format("%.1f", 1000.0 / gpuMs) : "n/a");
                     src.sendFeedback(Text.literal("§b[USOE]§r active=" + UsoeClientMod.isNativeInitialized()
                         + " | strict0ULP=" + UsoeClientMod.getConfig().strictBitExactMode()
+                        + " | moreCulling=" + UsoeClientMod.isMoreCullingLoaded()
                         + " | sandboxBConsent=" + UsoeClientMod.getConsentManager().canLaunchSandboxB(UsoeClientMod.getConfig().enabled())));
                     src.sendFeedback(Text.literal("§b[USOE]§r GPU=" + UsoeClientMod.getGpuRenderer()
-                        + " | frameGpu=" + String.format("%.3f ms", gpuMs) + " (~" + fpsEst + " GPU-FPS)"
+                        + String.format(" | frame=%.2fms (avg=%.2fms p99=%.2fms ~%s GPU-FPS)", gpuMs, avgMs, p99Ms, fpsEst)
                         + " | envFp=" + UsoeClientMod.getEnvFingerprintShort()));
                     src.sendFeedback(Text.literal("§b[USOE]§r pack=" + UsoeClientMod.getLastAnalyzedPack()
                         + " | compositeCache=" + CompositePassCache.isEnabled()
-                        + " | shadowCache=" + ShadowPassCache.isEnabled() + "(" + ShadowPassCache.getMode() + ")"));
+                        + " | shadowCache=" + ShadowPassCache.isEnabled() + "(" + ShadowPassCache.getMode() + ")"
+                        + " | lod=" + ShaderLodController.getMode() + "(" + ShaderLodController.getActiveTier() + ")"));
                     return 1;
                 }))
             .then(ClientCommandManager.literal("passes")
@@ -189,6 +193,9 @@ public final class UsoeCommands {
                             ? "§aSTRICT (0 ULP bit-exact)§r"
                             : "§ePERF (opt-in non-0-ULP : cell=" + ShadowPassCache.getCamCellBlocks() + "b, sun=" + ShadowPassCache.getSunStepTicks() + "t, warmup=" + ShadowPassCache.getWarmupOnChunk() + ")§r";
                         ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r Cache ombres/shadowcomp ACTIVÉ en mode " + note));
+                        if (m == ShadowPassCache.Mode.PERF && ShadowPassCache.isCurrentPackAutoBypassed()) {
+                            ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r Info : ce pack (SDF/voxel-GI) est en §eAUTO_SKIP§r pour protéger l'éclairage (F-04). Testez §fphoton/BSL/Complementary/iterationT§r ou §f/usoe cache on§r (0 ULP), ou forcez avec §f/usoe shadow unsafe on§r."));
+                        }
                         return 1;
                     }))
                 .then(ClientCommandManager.literal("off")
@@ -234,6 +241,14 @@ public final class UsoeCommands {
                             ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShadowCache PERF warmup=" + f + " frame(s) après modif chunk/bloc."));
                             return 1;
                         })))
+                .then(ClientCommandManager.literal("cooldown")
+                    .then(ClientCommandManager.argument("frames", IntegerArgumentType.integer(0, 30))
+                        .executes(ctx -> {
+                            int f = IntegerArgumentType.getInteger(ctx, "frames");
+                            ShadowPassCache.setRefreshCooldownFrames(f);
+                            ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShadowCache PERF cooldown=" + f + " frame(s) (lisse les 1% lows en déplacement)."));
+                            return 1;
+                        })))
                 .then(ClientCommandManager.literal("maxage")
                     .then(ClientCommandManager.argument("frames", IntegerArgumentType.integer(0, 600))
                         .executes(ctx -> {
@@ -242,6 +257,91 @@ public final class UsoeCommands {
                             ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShadowCache PERF maxage=" + f + " frame(s) (0 = illimité tant que scène inchangée)."));
                             return 1;
                         })))
+                .then(ClientCommandManager.literal("entities")
+                    .then(ClientCommandManager.literal("live").executes(ctx -> {
+                        ShadowPassCache.setLiveEntitiesMode(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShadowCache entities = §aLIVE§r (terrain statique caché, entités/joueur/coffres fluides chaque frame !)."));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("cached").executes(ctx -> {
+                        ShadowPassCache.setLiveEntitiesMode(false);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShadowCache entities = §eCACHED§r (FPS max, ombres d'entités figées entre deux rafraîchissements)."));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("matrixfix")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShadowPassCache.setMatrixFixEnabled(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShadowCache matrixfix = ON"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShadowPassCache.setMatrixFixEnabled(false);
+                        ctx.getSource().sendFeedback(Text.literal("§c[USOE]§r ShadowCache matrixfix = OFF"));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("sdfmirror")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShadowPassCache.setSdfMirrorEnabled(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShadowCache sdfmirror = ON"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShadowPassCache.setSdfMirrorEnabled(false);
+                        ctx.getSource().sendFeedback(Text.literal("§c[USOE]§r ShadowCache sdfmirror = OFF"));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("skipclear")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShadowPassCache.setSkipClearEnabled(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShadowCache skipclear = ON"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShadowPassCache.setSkipClearEnabled(false);
+                        ctx.getSource().sendFeedback(Text.literal("§c[USOE]§r ShadowCache skipclear = OFF"));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("unsafe")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShadowPassCache.setAllowUnsafeVoxelGi(true);
+                        ctx.getSource().sendFeedback(Text.literal("§c[USOE]§r ShadowCache voxelGi = §cUNSAFE_ON§r (expérimental : force le cache sur packs SDF/GI comme rethinking-voxels)."));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShadowPassCache.setAllowUnsafeVoxelGi(false);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShadowCache voxelGi = §aAUTO_SKIP§r (protège automatiquement les packs SDF/GI à état temporel, F-04)."));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("skipcomp")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShadowPassCache.setSkipShadowCompOnHit(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShadowCache skipcomp = ON (saute shadowcomp selon compmask sur HIT)."));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShadowPassCache.setSkipShadowCompOnHit(false);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShadowCache skipcomp = OFF (laisse tourner shadowcomp chaque frame, cache uniquement Shadow Terrain)."));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("compmask")
+                    .then(ClientCommandManager.argument("mask", IntegerArgumentType.integer(0, 255))
+                        .executes(ctx -> {
+                            int m = IntegerArgumentType.getInteger(ctx, "mask");
+                            ShadowPassCache.setSkipShadowCompMask(m);
+                            ctx.getSource().sendFeedback(Text.literal(String.format("§b[USOE]§r ShadowCache compmask = %d (0x%02x : bit0=shadowcomp, bit1=shadowcomp1, bit2=shadowcomp2).", m, m)));
+                            return 1;
+                        })))
+                .then(ClientCommandManager.literal("debug")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShadowPassCache.setDebugEnabled(true);
+                        ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShadowCache debug = ON"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShadowPassCache.setDebugEnabled(false);
+                        ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShadowCache debug = OFF"));
+                        return 1;
+                    })))
                 .then(ClientCommandManager.literal("reset")
                     .executes(ctx -> {
                         ShadowPassCache.reset();
@@ -256,6 +356,98 @@ public final class UsoeCommands {
                 .executes(ctx -> {
                     ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r Shadow: " + ShadowPassCache.formatStats()));
                     ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe shadow on|off|stats|reset | mode strict|perf | cell <1-16> | sunstep <1-200> | warmup <1-16> | maxage <0-600>"));
+                    return 1;
+                }))
+            .then(ClientCommandManager.literal("lod")
+                .then(ClientCommandManager.literal("off").executes(ctx -> {
+                    ShaderLodController.setMode(ShaderLodController.Mode.OFF);
+                    ctx.getSource().sendFeedback(Text.literal("§c[USOE]§r ShaderLOD DÉSACTIVÉ (qualité originale du shaderpack)."));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("low").executes(ctx -> {
+                    ShaderLodController.setMode(ShaderLodController.Mode.LOW);
+                    ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShaderLOD = §aLOW§r (" + ShaderLodController.formatStatus() + ")"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("medium").executes(ctx -> {
+                    ShaderLodController.setMode(ShaderLodController.Mode.MEDIUM);
+                    ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShaderLOD = §eMEDIUM§r (" + ShaderLodController.formatStatus() + ")"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("high").executes(ctx -> {
+                    ShaderLodController.setMode(ShaderLodController.Mode.HIGH);
+                    ctx.getSource().sendFeedback(Text.literal("§c[USOE]§r ShaderLOD = §cHIGH§r (" + ShaderLodController.formatStatus() + ")"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("auto").executes(ctx -> {
+                    ShaderLodController.setMode(ShaderLodController.Mode.AUTO);
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShaderLOD = §bAUTO§r (cible=" + ShaderLodController.getTargetFps() + " FPS, adaptation auto avec hystérésis)."));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("target")
+                    .then(ClientCommandManager.argument("fps", IntegerArgumentType.integer(24, 240))
+                        .executes(ctx -> {
+                            int fps = IntegerArgumentType.getInteger(ctx, "fps");
+                            ShaderLodController.setTargetFps(fps);
+                            ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShaderLOD target=" + fps + " FPS."));
+                            return 1;
+                        })))
+                .then(ClientCommandManager.literal("shadowchunks")
+                    .then(ClientCommandManager.argument("chunks", IntegerArgumentType.integer(0, 32))
+                        .executes(ctx -> {
+                            int c = IntegerArgumentType.getInteger(ctx, "chunks");
+                            ShaderLodController.setOverrideShadowChunks(c);
+                            ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShaderLOD shadowChunks=" + (c == 0 ? "pack" : c + "ch") + "."));
+                            return 1;
+                        })))
+                .then(ClientCommandManager.literal("entitydist")
+                    .then(ClientCommandManager.argument("blocks", IntegerArgumentType.integer(0, 128))
+                        .executes(ctx -> {
+                            int d = IntegerArgumentType.getInteger(ctx, "blocks");
+                            ShaderLodController.setOverrideEntityDist(d);
+                            ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShaderLOD entityDist=" + (d == 0 ? "pack" : d + "m") + "."));
+                            return 1;
+                        })))
+                .then(ClientCommandManager.literal("cutout")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShaderLodController.setOverrideCutout(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShaderLOD cutout shadows = ON"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShaderLodController.setOverrideCutout(false);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShaderLOD cutout shadows = OFF (feuillages/herbe ignorés en ombre)"));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("translucent")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShaderLodController.setOverrideTranslucent(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShaderLOD translucent shadows = ON"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShaderLodController.setOverrideTranslucent(false);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShaderLOD translucent shadows = OFF"));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("blockentities")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShaderLodController.setOverrideBlockEntities(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShaderLOD blockEntity shadows = ON"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShaderLodController.setOverrideBlockEntities(false);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShaderLOD blockEntity shadows = OFF"));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("status").executes(ctx -> {
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r LOD: " + ShaderLodController.formatStatus()));
+                    return 1;
+                }))
+                .executes(ctx -> {
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r LOD: " + ShaderLodController.formatStatus()));
+                    ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe lod off|low|medium|high|auto|status | target <24-240> | shadowchunks <0-32> | entitydist <0-128> | cutout|translucent|blockentities on|off"));
                     return 1;
                 }))
             .then(ClientCommandManager.literal("profile")

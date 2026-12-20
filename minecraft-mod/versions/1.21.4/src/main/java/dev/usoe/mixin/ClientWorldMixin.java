@@ -27,6 +27,10 @@ public abstract class ClientWorldMixin {
     @Inject(method = "setBlockBreakingInfo", at = @At("TAIL"))
     private void usoe$onBlockBreakingChanged(int entityId, BlockPos pos, int progress, CallbackInfo ci) {
         CompositePassCache.onChunkMutated();
-        ShadowPassCache.onChunkMutated();
+        // Avoid triggering full shadow warmup bursts on every mining-crack tick (0..8);
+        // real block breaks trigger updateListeners() cleanly!
+        if (progress < 0 || progress >= 9) {
+            ShadowPassCache.onChunkMutated();
+        }
     }
 }

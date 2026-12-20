@@ -1,0 +1,241 @@
+package dev.usoe.client;
+
+import net.minecraft.entity.Entity;
+
+/**
+ * Runtime distance-based Shader LOD controller (F-01, F-07).
+ *
+ * Guarantees:
+ * - OFF by default so strict 0 ULP fidelity is never altered without explicit user opt-in.
+ * - Zero modification to original shaderpack files on disk (F-01).
+ * - Scales shader workload smoothly based on chunk/camera distance:
+ *   1. Caps effective {@code ShadowRenderer.renderDistance} (chunks) dynamically with no shader reload.
+ *   2. Culls distant entity shadows beyond {@code entityShadowDist} blocks from the camera.
+ *   3. Optionally drops {@code CUTOUT}/{@code CUTOUT_MIPPED} (foliage/grass) and {@code TRANSLUCENT}
+ *      shadow layers + distant {@code BlockEntity} shadow passes on higher LOD tiers.
+ * - {@link Mode#AUTO} adapts tiers automatically from live {@link GlTimerProbe} {@code avgMs}
+ *   with hysteresis so it never oscillates.
+ */
+public final class ShaderLodController {
+    public enum Mode {
+        OFF,
+        LOW,
+        MEDIUM,
+        HIGH,
+        AUTO
+    }
+
+    public enum Tier {
+        OFF(0, 0, true, true, true),
+        LOW(10, 48, true, true, true),
+        MEDIUM(8, 32, false, true, true),
+        // Keep translucentShadows=true even on HIGH so water/caustics/glass data in shadow.glsl stays intact!
+        HIGH(6, 18, false, true, false);
+
+        final int maxShadowChunks;
+        final int maxEntityDist;
+        final boolean cutoutShadows;
+        final boolean translucentShadows;
+        final boolean blockEntityShadows;
+
+        Tier(int maxShadowChunks, int maxEntityDist, boolean cutout, boolean translucent, boolean blockEntities) {
+            this.maxShadowChunks = maxShadowChunks;
+            this.maxEntityDist = maxEntityDist;
+            this.cutoutShadows = cutout;
+            this.translucentShadows = translucent;
+            this.blockEntityShadows = blockEntities;
+        }
+    }
+
+    private static Mode mode = Mode.OFF;
+    private static Tier activeTier = Tier.OFF;
+    private static int targetFps = 60;
+
+    // Optional manual overrides (-1 / null = use activeTier default)
+    private static int overrideShadowChunks = -1;
+    private static int overrideEntityDist = -1;
+    private static Boolean overrideCutout = null;
+    private static Boolean overrideTranslucent = null;
+    private static Boolean overrideBlockEntities = null;
+
+    // Auto-adapt state (hysteresis)
+    private static int tickCounter = 0;
+    private static long culledEntities = 0L;
+    private static long culledLayers = 0L;
+
+    private ShaderLodController() {}
+
+    public static Mode getMode() {
+        return mode;
+    }
+
+    public static Tier getActiveTier() {
+        return activeTier;
+    }
+
+    public static int getTargetFps() {
+        return targetFps;
+    }
+
+    public static void setMode(Mode newMode) {
+        if (newMode == null) return;
+        mode = newMode;
+        clearOverrides();
+        activeTier = switch (newMode) {
+            case OFF -> Tier.OFF;
+            case LOW -> Tier.LOW;
+            case MEDIUM -> Tier.MEDIUM;
+            case HIGH -> Tier.HIGH;
+            case AUTO -> Tier.LOW;
+        };
+        tickCounter = 0;
+        culledEntities = 0L;
+        culledLayers = 0L;
+        ShadowPassCache.invalidateSoft();
+    }
+
+    public static void setTargetFps(int fps) {
+        targetFps = Math.max(24, Math.min(240, fps));
+    }
+
+    public static void setOverrideShadowChunks(int chunks) {
+        overrideShadowChunks = chunks <= 0 ? -1 : Math.max(2, Math.min(32, chunks));
+        ShadowPassCache.invalidateSoft();
+    }
+
+    public static void setOverrideEntityDist(int blocks) {
+        overrideEntityDist = blocks <= 0 ? -1 : Math.max(8, Math.min(128, blocks));
+    }
+
+    public static void setOverrideCutout(boolean enabled) {
+        overrideCutout = enabled;
+        ShadowPassCache.invalidateSoft();
+    }
+
+    public static void setOverrideTranslucent(boolean enabled) {
+        overrideTranslucent = enabled;
+        ShadowPassCache.invalidateSoft();
+    }
+
+    public static void setOverrideBlockEntities(boolean enabled) {
+        overrideBlockEntities = enabled;
+    }
+
+    public static void clearOverrides() {
+        overrideShadowChunks = -1;
+        overrideEntityDist = -1;
+        overrideCutout = null;
+        overrideTranslucent = null;
+        overrideBlockEntities = null;
+    }
+
+    public static int getEffectiveShadowChunks() {
+        return overrideShadowChunks >= 0 ? overrideShadowChunks : activeTier.maxShadowChunks;
+    }
+
+    public static int getEffectiveEntityDist() {
+        return overrideEntityDist >= 0 ? overrideEntityDist : activeTier.maxEntityDist;
+    }
+
+    public static boolean isCutoutShadowsEnabled() {
+        return overrideCutout != null ? overrideCutout : activeTier.cutoutShadows;
+    }
+
+    public static boolean isTranslucentShadowsEnabled() {
+        return overrideTranslucent != null ? overrideTranslucent : activeTier.translucentShadows;
+    }
+
+    public static boolean isBlockEntityShadowsEnabled() {
+        return overrideBlockEntities != null ? overrideBlockEntities : activeTier.blockEntityShadows;
+    }
+
+    public static boolean isAnyLodActive() {
+        return getEffectiveShadowChunks() > 0
+            || getEffectiveEntityDist() > 0
+            || !isCutoutShadowsEnabled()
+            || !isTranslucentShadowsEnabled()
+            || !isBlockEntityShadowsEnabled();
+    }
+
+    /**
+     * Clamps {@code ShadowRenderer.renderDistance} dynamically by chunk count without reloading shaders.
+     */
+    public static int clampShadowRenderDistance(int currentChunks) {
+        int cap = getEffectiveShadowChunks();
+        if (cap > 0 && currentChunks > cap) {
+            return cap;
+        }
+        return currentChunks;
+    }
+
+    /**
+     * Distance-based entity shadow culling inside {@code ShadowRenderer.renderEntities(...)}.
+     */
+    public static boolean shouldCullShadowEntity(Entity entity, double camX, double camY, double camZ) {
+        int maxDist = getEffectiveEntityDist();
+        if (maxDist <= 0 || entity == null) {
+            return false;
+        }
+        double dx = entity.getX() - camX;
+        double dy = entity.getY() - camY;
+        double dz = entity.getZ() - camZ;
+        double distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > (double) maxDist * (double) maxDist) {
+            culledEntities++;
+            return true;
+        }
+        return false;
+    }
+
+    public static void recordCulledLayer() {
+        culledLayers++;
+    }
+
+    /**
+     * Called once per client tick when {@code mode == Mode.AUTO}.
+     * Adjusts {@link #activeTier} slowly with hysteresis based on live GPU {@code avgMs}.
+     */
+    public static void onClientTick() {
+        if (mode != Mode.AUTO) {
+            return;
+        }
+        tickCounter++;
+        if (tickCounter < 60) { // evaluate once every 3s to prevent rapid LOD oscillation
+            return;
+        }
+        tickCounter = 0;
+        double avgMs = UsoeClientMod.getGpuFrameAvgMs();
+        if (avgMs <= 0.1) {
+            return;
+        }
+        double budgetMs = 1000.0 / targetFps;
+        Tier[] tiers = Tier.values();
+        int idx = activeTier.ordinal();
+        if (avgMs > budgetMs * 1.20 && idx < tiers.length - 1) {
+            activeTier = tiers[idx + 1];
+            ShadowPassCache.invalidateSoft();
+            UsoeClientMod.LOGGER.info("[USOE] ShaderLOD AUTO -> {} (avg={}ms > budget={}ms)",
+                activeTier, String.format("%.2f", avgMs), String.format("%.2f", budgetMs));
+        } else if (avgMs < budgetMs * 0.72 && idx > 0) {
+            activeTier = tiers[idx - 1];
+            ShadowPassCache.invalidateSoft();
+            UsoeClientMod.LOGGER.info("[USOE] ShaderLOD AUTO -> {} (avg={}ms < headroom)",
+                activeTier, String.format("%.2f", avgMs));
+        }
+    }
+
+    public static String formatStatus() {
+        int chunks = getEffectiveShadowChunks();
+        int entDist = getEffectiveEntityDist();
+        return String.format(
+            "mode=%s | tier=%s | target=%dFPS | shadowChunks=%s | entityDist=%s | cutout=%s | trans=%s | blockEnt=%s | culledEnt=%d culledLayers=%d",
+            mode, activeTier, targetFps,
+            chunks > 0 ? (chunks + "ch") : "pack",
+            entDist > 0 ? (entDist + "m") : "pack",
+            isCutoutShadowsEnabled() ? "ON" : "OFF",
+            isTranslucentShadowsEnabled() ? "ON" : "OFF",
+            isBlockEntityShadowsEnabled() ? "ON" : "OFF",
+            culledEntities, culledLayers
+        );
+    }
+}

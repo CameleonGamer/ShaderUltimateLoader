@@ -39,15 +39,23 @@ cargo build --release -p usoe-ffi
 ## Commandes en jeu (`/usoe`)
 | Commande | Effet |
 | :--- | :--- |
-| `/usoe status` | État natif, GPU, `frameGpu` (`GL_TIMESTAMP`), caches actifs |
+| `/usoe status` | État natif, GPU, `frame` / `avg` / `p99` (`GL_TIMESTAMP`), `moreCulling`, caches & LOD actifs |
 | `/usoe passes` / `/usoe hotspots` / `/usoe report` | Résultat d'analyse statique lecture seule du shaderpack actif |
 | `/usoe profile` | Capture GPU `GL_TIMESTAMP` par passe sur 60 frames |
 | `/usoe verify` | Preuve GPU double porte (`blackbody` LUT + cache inter-frames `RGBA32F`) |
 | `/usoe cache on\|off\|stats\|reset` | Cache inter-frames `CompositeRenderer` (`0 ULP` + `>= 1,05x` + auto-blacklist) |
-| `/usoe shadow on\|off\|stats\|reset` | Cache ombres + `shadowcomp` (volumes voxel / lightmaps) |
-| `/usoe shadow mode strict\|perf` | `strict` (`0 ULP` défaut) ou `perf` (**opt-in**, non `0 ULP`) |
-| `/usoe shadow cell <1-16> \| sunstep <1-200> \| warmup <1-16> \| maxage <0-600>` | Réglages fins du mode `perf` |
+| `/usoe shadow on\|off\|stats\|reset` | Cache ombres 2 couches + `shadowcomp` (terrain statique + entités fluides `LIVE`) |
+| `/usoe shadow mode strict\|perf` | `strict` (`0 ULP` défaut) ou `perf` (**opt-in**, non `0 ULP`, `AUTO_SKIP` sur packs voxel-GI/SDF temporels) |
+| `/usoe shadow entities live\|cached` | Ombres d'entités/joueur/block-entities fluides chaque frame (`live`) ou figées (`cached`) |
+| `/usoe shadow cell <1-16> \| sunstep <1-200> \| warmup <1-16> \| cooldown <0-30> \| maxage <0-600>` | Réglages fins & lissage 1% lows du mode `perf` |
+| `/usoe shadow unsafe on\|off \| skipcomp on\|off \| compmask <0-255>` | Contrôle expérimental par sous-passe `shadowcomp` pour les packs voxel-GI/SDF |
+| `/usoe lod off\|low\|medium\|high\|auto\|status` | LOD dynamique par distance (distance chunks ombres, `entityDist`, `cutout`, adaptation auto) |
+| `/usoe lod target <24-240> \| shadowchunks <0-32> \| entitydist <0-128> \| cutout\|translucent\|blockentities on\|off` | Réglages fins du système LOD |
 | `/usoe consent grant\|revoke` | Consentement explicite Sandbox B |
 
 ## Licence & contenu tiers
 Aucun shaderpack tiers (`.zip`), sauvegarde Minecraft, log ou binaire natif compilé n'est versionné dans ce dépôt.
+
+### Mods compagnons compatibles & crédits
+- **[MoreCulling](https://github.com/FxMorin/MoreCulling)** par `FxMorin` (**GPL-3.0**) — mod compagnon client-side (requiert **Cloth Config API**) recommandé pour le culling des faces cachées (feuillages, cadres, panneaux, blocs-entités) afin de réduire les triangles soumis aux passes `gbuffers_*` et `shadow`. *Aucun code GPL-3.0 de MoreCulling n'est copié ni modifié dans les sources d'USOE.*
+- **Iris** et **Sodium** (`1.8.8` / `0.6.13` sur `1.21.4`) — pipeline shaders et culling de chunks.

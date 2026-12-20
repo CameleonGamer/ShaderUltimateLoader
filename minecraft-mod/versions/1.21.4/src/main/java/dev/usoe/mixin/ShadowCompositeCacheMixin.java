@@ -5,6 +5,7 @@ import dev.usoe.client.CompositePassCache;
 import dev.usoe.client.ShadowCompositeAccess;
 import dev.usoe.client.ShadowPassCache;
 import net.irisshaders.iris.gl.image.GlImage;
+import net.irisshaders.iris.gl.program.ComputeProgram;
 import net.irisshaders.iris.pathways.FullScreenQuadRenderer;
 import net.irisshaders.iris.shadows.ShadowCompositeRenderer;
 import org.spongepowered.asm.mixin.Final;
@@ -17,6 +18,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.lang.reflect.Field;
+import java.util.Iterator;
 import java.util.Set;
 
 /**
@@ -41,10 +43,16 @@ public abstract class ShadowCompositeCacheMixin implements ShadowCompositeAccess
     private Set<Integer> usoe$cachedImageIds;
 
     @Unique
+    private Set<Integer> usoe$cachedDoubleBuffered3dIds;
+
+    @Unique
     private Boolean usoe$cachedHasClearedImages;
 
     @Unique
     private int usoe$quadIndex;
+
+    @Unique
+    private int usoe$passIndex;
 
     @Override
     public boolean usoe$hasComputePasses() {
@@ -90,6 +98,14 @@ public abstract class ShadowCompositeCacheMixin implements ShadowCompositeAccess
     }
 
     @Override
+    public Set<Integer> usoe$getDoubleBuffered3dImageIds() {
+        if (usoe$cachedDoubleBuffered3dIds == null) {
+            usoe$cachedDoubleBuffered3dIds = ShadowPassCache.extractDoubleBuffered3dImageIds(irisCustomImages);
+        }
+        return usoe$cachedDoubleBuffered3dIds;
+    }
+
+    @Override
     public boolean usoe$hasAnyClearedCustomImages() {
         if (usoe$cachedHasClearedImages == null) {
             boolean any = false;
@@ -109,6 +125,37 @@ public abstract class ShadowCompositeCacheMixin implements ShadowCompositeAccess
     @Inject(method = "renderAll", at = @At("HEAD"), remap = false)
     private void usoe$resetQuadIndex(CallbackInfo ci) {
         usoe$quadIndex = 0;
+        usoe$passIndex = -1;
+    }
+
+    @Redirect(
+        method = "renderAll",
+        at = @At(
+            value = "INVOKE",
+            target = "Ljava/util/Iterator;next()Ljava/lang/Object;",
+            ordinal = 0
+        ),
+        remap = false
+    )
+    private Object usoe$trackPassIndex(Iterator<?> iterator) {
+        Object next = iterator.next();
+        usoe$passIndex++;
+        return next;
+    }
+
+    @Redirect(
+        method = "renderAll",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/irisshaders/iris/gl/program/ComputeProgram;dispatch(FF)V"
+        ),
+        remap = false
+    )
+    private void usoe$redirectShadowCompDispatch(ComputeProgram program, float width, float height) {
+        if (ShadowPassCache.shouldSkipShadowCompPass(usoe$passIndex)) {
+            return;
+        }
+        program.dispatch(width, height);
     }
 
     @Redirect(
