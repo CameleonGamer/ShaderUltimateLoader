@@ -1,0 +1,12 @@
+[package]
+name = "usoe-shader-analyzer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+zip.workspace = true
+usoe-common = { path = "../usoe-common" }
+usoe-sandbox-mc = { path = "../usoe-sandbox-mc" }

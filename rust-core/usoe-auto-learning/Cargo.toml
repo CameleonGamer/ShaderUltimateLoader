@@ -1,0 +1,16 @@
+[package]
+name = "usoe-auto-learning"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+usoe-common = { path = "../usoe-common" }
+usoe-comparator = { path = "../usoe-comparator" }
+usoe-dependency-tracker = { path = "../usoe-dependency-tracker" }
+usoe-sandbox-mc = { path = "../usoe-sandbox-mc" }
+
+[dev-dependencies]
+usoe-shader-analyzer = { path = "../usoe-shader-analyzer" }

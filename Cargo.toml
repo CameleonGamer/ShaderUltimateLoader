@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "rust-core/usoe-common",
+    "rust-core/usoe-compression",
+    "rust-core/usoe-memory-manager",
+    "rust-core/usoe-sandbox-mc",
+    "rust-core/usoe-shader-analyzer",
+    "rust-core/usoe-dependency-tracker",
+    "rust-core/usoe-sandbox-synthetic",
+    "rust-core/usoe-comparator",
+    "rust-core/usoe-cache-engine",
+    "rust-core/usoe-auto-learning",
+    "rust-core/usoe-precomputation",
+    "rust-core/usoe-runtime",
+    "rust-core/usoe-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["USOE Contributors"]
+
+[workspace.dependencies]
+blake3 = "1.5"
+jni = "0.21"
+lz4_flex = "0.11"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zstd = "0.13"
+mimalloc = { version = "0.1", default-features = false }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

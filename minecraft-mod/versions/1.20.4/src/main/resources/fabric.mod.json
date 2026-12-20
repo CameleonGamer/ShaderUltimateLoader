@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "usoe",
+  "version": "0.1.0",
+  "name": "USOE (Universal Shader Optimization Engine)",
+  "description": "Conservative, strict-fidelity analysis, precomputation, caching, and runtime orchestration layer for Iris shaderpacks.",
+  "environment": "client",
+  "license": "MIT",
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": "~1.20.4",
+    "java": ">=17",
+    "iris": ">=1.7.0"
+  }
+}

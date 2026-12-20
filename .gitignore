@@ -1,0 +1,32 @@
+# Rust build outputs & local tools
+/target/
+*.dll
+*.so
+*.dylib
+*.exe
+*.pdb
+
+# Gradle / Loom / Java build outputs
+/.gradle/
+/build/
+**/build/
+**/.gradle/
+**/*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# Minecraft runtime directories (saves, logs, third-party shaderpack zips, local configs)
+**/run/
+**/.usoe/
+**/logs/
+**/crash-reports/
+*.usoec
+
+# OS / IDE metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.iml
+*.log

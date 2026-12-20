@@ -1,0 +1,10 @@
+[package]
+name = "usoe-dependency-tracker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+usoe-common = { path = "../usoe-common" }
+usoe-shader-analyzer = { path = "../usoe-shader-analyzer" }

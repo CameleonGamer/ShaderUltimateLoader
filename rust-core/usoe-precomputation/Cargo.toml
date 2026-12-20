@@ -1,0 +1,19 @@
+[package]
+name = "usoe-precomputation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+usoe-auto-learning = { path = "../usoe-auto-learning" }
+usoe-cache-engine = { path = "../usoe-cache-engine" }
+usoe-common = { path = "../usoe-common" }
+usoe-comparator = { path = "../usoe-comparator" }
+usoe-compression = { path = "../usoe-compression" }
+
+[dev-dependencies]
+usoe-dependency-tracker = { path = "../usoe-dependency-tracker" }
+usoe-sandbox-mc = { path = "../usoe-sandbox-mc" }
+usoe-shader-analyzer = { path = "../usoe-shader-analyzer" }

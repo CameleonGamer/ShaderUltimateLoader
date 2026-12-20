@@ -1,0 +1,26 @@
+plugins {
+    id("fabric-loom") version "1.10.5" apply false
+}
+
+group = "dev.usoe"
+version = "0.1.0"
+
+allprojects {
+    repositories {
+        mavenCentral()
+        maven("https://maven.fabricmc.net/") { name = "Fabric" }
+        exclusiveContent {
+            forRepository {
+                maven("https://api.modrinth.com/maven") { name = "Modrinth" }
+            }
+            filter {
+                includeGroup("maven.modrinth")
+            }
+        }
+    }
+}
+
+val buildRustCoreRelease by tasks.registering(Exec::class) {
+    workingDir = rootDir
+    commandLine("cargo", "build", "--release", "-p", "usoe-ffi")
+}

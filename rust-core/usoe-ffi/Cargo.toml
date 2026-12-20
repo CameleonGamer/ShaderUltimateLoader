@@ -1,0 +1,30 @@
+[package]
+name = "usoe-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "usoe_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+mimalloc = ["usoe-memory-manager/mimalloc"]
+
+[dependencies]
+jni.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+usoe-auto-learning = { path = "../usoe-auto-learning" }
+usoe-cache-engine = { path = "../usoe-cache-engine" }
+usoe-common = { path = "../usoe-common" }
+usoe-comparator = { path = "../usoe-comparator" }
+usoe-compression = { path = "../usoe-compression" }
+usoe-dependency-tracker = { path = "../usoe-dependency-tracker" }
+usoe-memory-manager = { path = "../usoe-memory-manager" }
+usoe-precomputation = { path = "../usoe-precomputation" }
+usoe-runtime = { path = "../usoe-runtime" }
+usoe-sandbox-mc = { path = "../usoe-sandbox-mc" }
+usoe-sandbox-synthetic = { path = "../usoe-sandbox-synthetic" }
+usoe-shader-analyzer = { path = "../usoe-shader-analyzer" }

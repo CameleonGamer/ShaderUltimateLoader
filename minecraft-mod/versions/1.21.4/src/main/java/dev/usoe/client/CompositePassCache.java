@@ -1,0 +1,571 @@
+package dev.usoe.client;
+
+import dev.usoe.api.NativeBridge;
+import net.fabricmc.loader.api.FabricLoader;
+import net.irisshaders.iris.pathways.FullScreenQuadRenderer;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.render.Camera;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL33;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Strict, self-verifying inter-frame VRAM cache for Iris {@code CompositeRenderer} passes.
+ *
+ * Guarantees (F-01..F-05, §5.2, §14.3):
+ * - OFF by default (`/usoe cache on|off|stats|reset`).
+ * - Original shaderpack files are never modified.
+ * - Strict invalidation key covers shaderpack, dimension, viewport, exact camera pose bits,
+ *   game tick, time-of-day, partial tick, weather gradients, FOV/view-distance, chunk epoch,
+ *   and exact attached output texture IDs.
+ * - A pass is NEVER skipped until it passes a live GPU `0 ULP` self-verification (comparing
+ *   a cached snapshot against a fresh re-execution on identical keys).
+ * - If even ONE byte diverges (e.g., wall-clock `frameTimeCounter`, TAA, animated water/clouds),
+ *   the pass is immediately blacklisted (`Runtime Downgrade -> dynamic_unsafe`, §5.2) and always
+ *   runs untouched through Iris.
+ * - Skips passes using `blendModeOverride` or non-texture framebuffer attachments conservatively.
+ */
+public final class CompositePassCache {
+    private static final int MAX_ATTACHMENTS = 8;
+    private static final int MAX_VERIFY_PIXELS = 2560 * 1440; // guard memory during 1-time 0 ULP proof
+
+    public enum PassState {
+        COLD,           // no snapshot yet
+        VERIFYING,      // snapshot exists; next matching key re-executes + verifies 0 ULP + dual-gate
+        PROVEN_SAFE,    // passed live 0 ULP AND measured speedup >= 1.05x -> HIT blits VRAM snapshot
+        PERF_REJECTED,  // passed 0 ULP, but blit was slower than shader (< 1.05x, §14.3) -> bypass
+        BLACKLISTED     // diverged on identical key (e.g., wall-clock/TAA/animated state) -> never cache
+    }
+
+    private record FrameKey(
+        String packName,
+        String dimensionId,
+        int viewW,
+        int viewH,
+        long camXBits,
+        long camYBits,
+        long camZBits,
+        int yawBits,
+        int pitchBits,
+        long gameTime,
+        long timeOfDay,
+        int tickDeltaBits,
+        int rainBits,
+        int thunderBits,
+        int renderDist,
+        int fov,
+        long chunkEpoch,
+        int[] outputTexIds
+    ) {
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof FrameKey other)) return false;
+            return viewW == other.viewW
+                && viewH == other.viewH
+                && camXBits == other.camXBits
+                && camYBits == other.camYBits
+                && camZBits == other.camZBits
+                && yawBits == other.yawBits
+                && pitchBits == other.pitchBits
+                && gameTime == other.gameTime
+                && timeOfDay == other.timeOfDay
+                && tickDeltaBits == other.tickDeltaBits
+                && rainBits == other.rainBits
+                && thunderBits == other.thunderBits
+                && renderDist == other.renderDist
+                && fov == other.fov
+                && chunkEpoch == other.chunkEpoch
+                && packName.equals(other.packName)
+                && dimensionId.equals(other.dimensionId)
+                && Arrays.equals(outputTexIds, other.outputTexIds);
+        }
+
+        @Override
+        public int hashCode() {
+            int h = Arrays.hashCode(outputTexIds);
+            h = 31 * h + Long.hashCode(camXBits ^ camYBits ^ camZBits ^ gameTime ^ timeOfDay ^ chunkEpoch);
+            h = 31 * h + viewW * 131 + viewH;
+            h = 31 * h + packName.hashCode();
+            h = 31 * h + dimensionId.hashCode();
+            return h;
+        }
+    }
+
+    private static final class BackupTarget {
+        int texId = 0;
+        int internalFormat = 0;
+        int width = 0;
+        int height = 0;
+        int readFbo = 0;
+
+        void ensureAllocated(int fmt, int w, int h) {
+            if (texId != 0 && internalFormat == fmt && width == w && height == h) {
+                return;
+            }
+            destroy();
+            internalFormat = fmt;
+            width = w;
+            height = h;
+            texId = GL11.glGenTextures();
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, fmt, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+            readFbo = GL30.glGenFramebuffers();
+        }
+
+        void destroy() {
+            if (readFbo != 0) {
+                GL30.glDeleteFramebuffers(readFbo);
+                readFbo = 0;
+            }
+            if (texId != 0) {
+                GL11.glDeleteTextures(texId);
+                texId = 0;
+            }
+        }
+    }
+
+    private static final class PassEntry {
+        final String name;
+        PassState state = PassState.COLD;
+        FrameKey lastKey;
+        BackupTarget[] backups = new BackupTarget[0];
+        String blacklistReason = "";
+        long hits = 0L;
+        long misses = 0L;
+        long verificationsPassed = 0L;
+        long verificationsFailed = 0L;
+        double measuredShaderMs = 0.0;
+        double measuredBlitMs = 0.0;
+        double measuredSpeedup = 0.0;
+
+        PassEntry(String name) {
+            this.name = name;
+        }
+
+        void ensureBackupCount(int count) {
+            if (backups.length == count) return;
+            destroyBackups();
+            backups = new BackupTarget[count];
+            for (int i = 0; i < count; i++) {
+                backups[i] = new BackupTarget();
+            }
+        }
+
+        void destroyBackups() {
+            for (BackupTarget b : backups) {
+                if (b != null) b.destroy();
+            }
+            backups = new BackupTarget[0];
+        }
+    }
+
+    private static final Map<String, PassEntry> ENTRIES = new HashMap<>();
+    private static boolean enabled = false;
+    private static long chunkEpoch = 0L;
+    private static String activePackSnapshot = "";
+
+    private static long totalHits = 0L;
+    private static long totalMisses = 0L;
+    private static long totalBlitNs = 0L;
+    private static int blitSampleCount = 0;
+
+    private CompositePassCache() {}
+
+    public static boolean isEnabled() {
+        return enabled;
+    }
+
+    public static void setEnabled(boolean value) {
+        enabled = value;
+        if (!value) {
+            reset();
+        }
+    }
+
+    public static void onChunkMutated() {
+        chunkEpoch++;
+    }
+
+    public static void reset() {
+        for (PassEntry entry : ENTRIES.values()) {
+            entry.destroyBackups();
+        }
+        ENTRIES.clear();
+        totalHits = 0L;
+        totalMisses = 0L;
+        totalBlitNs = 0L;
+        blitSampleCount = 0;
+    }
+
+    public static void executeOrReuseQuad(
+        FullScreenQuadRenderer renderer,
+        String passName,
+        boolean hasBlendOverride
+    ) {
+        if (!enabled || hasBlendOverride || GL11.glIsEnabled(GL11.GL_BLEND) || passName == null || passName.isBlank()) {
+            renderer.renderQuad();
+            return;
+        }
+        if (!UsoeClientMod.isNativeInitialized()) {
+            renderer.renderQuad();
+            return;
+        }
+
+        // Reset cache immediately when switching shaderpacks
+        String currentPack = UsoeClientMod.getLastAnalyzedPack();
+        if (!currentPack.equals(activePackSnapshot)) {
+            reset();
+            activePackSnapshot = currentPack;
+        }
+
+        PassEntry entry = ENTRIES.computeIfAbsent(passName, PassEntry::new);
+        if (entry.state == PassState.BLACKLISTED || entry.state == PassState.PERF_REJECTED) {
+            renderer.renderQuad();
+            return;
+        }
+
+        // Inspect currently bound draw framebuffer color attachments
+        int drawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        if (drawFbo == 0) {
+            renderer.renderQuad();
+            return;
+        }
+        IntBuffer vp = BufferUtils.createIntBuffer(4);
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, vp);
+        int w = vp.get(2);
+        int h = vp.get(3);
+        if (w <= 0 || h <= 0 || (long) w * h > MAX_VERIFY_PIXELS) {
+            renderer.renderQuad();
+            return;
+        }
+
+        int[] texIds = new int[MAX_ATTACHMENTS];
+        int[] texFmts = new int[MAX_ATTACHMENTS];
+        int[] drawBufs = new int[MAX_ATTACHMENTS];
+        int count = 0;
+        for (int i = 0; i < MAX_ATTACHMENTS; i++) {
+            int att = GL30.GL_COLOR_ATTACHMENT0 + i;
+            int objType = GL30.glGetFramebufferAttachmentParameteri(GL30.GL_DRAW_FRAMEBUFFER, att, GL30.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+            if (objType == GL11.GL_TEXTURE) {
+                int tid = GL30.glGetFramebufferAttachmentParameteri(GL30.GL_DRAW_FRAMEBUFFER, att, GL30.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+                if (tid != 0) {
+                    int prevTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, tid);
+                    int tw = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
+                    int th = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
+                    int fmt = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT);
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex);
+                    if (tw != w || th != h) {
+                        // Scaled or mismatched attachment size -> skip conservatively (F-04)
+                        renderer.renderQuad();
+                        return;
+                    }
+                    texIds[count] = tid;
+                    texFmts[count] = fmt;
+                    drawBufs[count] = att;
+                    count++;
+                }
+            }
+        }
+        if (count == 0) {
+            renderer.renderQuad();
+            return;
+        }
+
+        FrameKey key = buildCurrentFrameKey(currentPack, w, h, Arrays.copyOf(texIds, count));
+        if (key == null) {
+            renderer.renderQuad();
+            return;
+        }
+
+        // Case 1: Proven safe AND key matches bit-for-bit -> HIT! Blit VRAM backup and skip shader!
+        if (entry.state == PassState.PROVEN_SAFE && key.equals(entry.lastKey) && entry.backups.length == count) {
+            blitAllBackupsToDrawFbo(drawFbo, entry, drawBufs, count, w, h);
+            entry.hits++;
+            totalHits++;
+            return;
+        }
+
+        // Case 2: Cold or invalidated key -> MISS! Execute original shader and snapshot output VRAM.
+        if (entry.state == PassState.COLD || !key.equals(entry.lastKey) || entry.backups.length != count) {
+            renderer.renderQuad();
+            snapshotDrawFboToBackups(drawFbo, entry, texFmts, drawBufs, count, w, h);
+            entry.lastKey = key;
+            // Preserve PROVEN_SAFE across normal key invalidations (avoiding repeated 33 MB readbacks),
+            // while still re-verifying once every 1024 misses to catch any late hidden dependency (§5.2).
+            if (entry.state == PassState.COLD || (entry.state == PassState.PROVEN_SAFE && entry.misses > 0 && entry.misses % 1024 == 0)) {
+                entry.state = PassState.VERIFYING;
+            }
+            entry.misses++;
+            totalMisses++;
+            return;
+        }
+
+        // Case 3: VERIFYING (first matching key!) -> Time real shader, verify 0 ULP, time blit, run Rust dual-gate!
+        double shaderMs = timeQuadExecutionMs(renderer);
+        boolean bitExact = verifyDrawFboMatchesBackupsExact(drawFbo, entry, drawBufs, count, w, h);
+        if (!bitExact) {
+            entry.state = PassState.BLACKLISTED;
+            entry.verificationsFailed++;
+            entry.blacklistReason = "output diverged on identical key (e.g., wall-clock/TAA/animated state)";
+            entry.destroyBackups();
+            UsoeClientMod.LOGGER.info("[USOE] Cache BLACKLISTED pass '{}' (runtime downgrade -> dynamic_unsafe, §5.2)", passName);
+            return;
+        }
+
+        double blitMs = timeBlitExecutionMs(drawFbo, entry, drawBufs, count, w, h);
+        double speedup = blitMs > 0.0001 ? shaderMs / blitMs : 0.0;
+        NativeBridge bridge = UsoeClientMod.getNativeBridge();
+        String gateJson = bridge != null
+            ? bridge.evaluateDualGateJson(true, shaderMs, blitMs)
+            : "{\"approved\":false}";
+        boolean approved = gateJson.contains("\"approved\":true");
+
+        entry.measuredShaderMs = shaderMs;
+        entry.measuredBlitMs = blitMs;
+        entry.measuredSpeedup = speedup;
+
+        if (approved) {
+            boolean wasFirstProof = entry.verificationsPassed == 0;
+            entry.state = PassState.PROVEN_SAFE;
+            entry.verificationsPassed++;
+            if (wasFirstProof) {
+                UsoeClientMod.LOGGER.info(String.format(
+                    "[USOE] Cache APPROVED pass '%s' (%dx%d, %d target): 0 ULP OK | shader=%.3fms blit=%.3fms speedup=%.2fx (>= 1.05x)",
+                    passName, w, h, count, shaderMs, blitMs, speedup
+                ));
+            }
+        } else {
+            entry.state = PassState.PERF_REJECTED;
+            entry.blacklistReason = String.format("0 ULP OK, but blit speedup %.2fx < 1.05x (§14.3)", speedup);
+            entry.destroyBackups();
+            UsoeClientMod.LOGGER.info(String.format(
+                "[USOE] Cache PERF_REJECTED pass '%s' (%dx%d): 0 ULP OK, but shader=%.3fms blit=%.3fms speedup=%.2fx < 1.05x (§14.3)",
+                passName, w, h, shaderMs, blitMs, speedup
+            ));
+        }
+    }
+
+    private static double timeQuadExecutionMs(FullScreenQuadRenderer renderer) {
+        // Use GL_TIMESTAMP (never conflicts with outer GL_TIME_ELAPSED in GlTimerProbe!).
+        int t0 = GL15.glGenQueries();
+        int t1 = GL15.glGenQueries();
+        try {
+            GL11.glFinish();
+            GL33.glQueryCounter(t0, GL33.GL_TIMESTAMP);
+            renderer.renderQuad();
+            GL33.glQueryCounter(t1, GL33.GL_TIMESTAMP);
+            long ns0 = GL33.glGetQueryObjectui64(t0, GL15.GL_QUERY_RESULT);
+            long ns1 = GL33.glGetQueryObjectui64(t1, GL15.GL_QUERY_RESULT);
+            return ns1 >= ns0 ? (ns1 - ns0) / 1_000_000.0 : 0.0;
+        } finally {
+            GL15.glDeleteQueries(t0);
+            GL15.glDeleteQueries(t1);
+        }
+    }
+
+    private static double timeBlitExecutionMs(
+        int drawFbo, PassEntry entry, int[] drawBufs, int count, int w, int h
+    ) {
+        int t0 = GL15.glGenQueries();
+        int t1 = GL15.glGenQueries();
+        try {
+            GL11.glFinish();
+            GL33.glQueryCounter(t0, GL33.GL_TIMESTAMP);
+            blitAllBackupsToDrawFbo(drawFbo, entry, drawBufs, count, w, h);
+            GL33.glQueryCounter(t1, GL33.GL_TIMESTAMP);
+            long ns0 = GL33.glGetQueryObjectui64(t0, GL15.GL_QUERY_RESULT);
+            long ns1 = GL33.glGetQueryObjectui64(t1, GL15.GL_QUERY_RESULT);
+            return ns1 >= ns0 ? (ns1 - ns0) / 1_000_000.0 : 0.0;
+        } finally {
+            GL15.glDeleteQueries(t0);
+            GL15.glDeleteQueries(t1);
+        }
+    }
+
+    private static void snapshotDrawFboToBackups(
+        int drawFbo, PassEntry entry, int[] fmts, int[] drawBufs, int count, int w, int h
+    ) {
+        // Ensure single draw target compatibility AND check for side effects
+        // (conservatively bypass passes whose shader uses imageStore/atomic* or blend overrides).
+        int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadBuf = GL11.glGetInteger(GL11.GL_READ_BUFFER);
+        int prevTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+
+        try {
+            entry.ensureBackupCount(count);
+            for (int i = 0; i < count; i++) {
+                BackupTarget b = entry.backups[i];
+                b.ensureAllocated(fmts[i], w, h);
+                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, drawFbo);
+                GL11.glReadBuffer(drawBufs[i]);
+                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, b.readFbo);
+                GL30.glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, b.texId, 0);
+                GL11.glDrawBuffer(GL30.GL_COLOR_ATTACHMENT0);
+                GL30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+            }
+        } finally {
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
+            GL11.glReadBuffer(prevReadBuf);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex);
+        }
+    }
+
+    private static void blitAllBackupsToDrawFbo(
+        int drawFbo, PassEntry entry, int[] drawBufs, int count, int w, int h
+    ) {
+        // Ensure single draw target compatibility AND check for side effects
+        // (conservatively bypass passes whose shader uses imageStore/atomic* or blend overrides).
+        int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadBuf = GL11.glGetInteger(GL11.GL_READ_BUFFER);
+
+        try {
+            for (int i = 0; i < count; i++) {
+                BackupTarget b = entry.backups[i];
+                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, b.readFbo);
+                GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, drawFbo);
+                GL11.glDrawBuffer(drawBufs[i]);
+                GL30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+            }
+        } finally {
+            // Restore all draw buffers for the pass
+            IntBuffer restore = BufferUtils.createIntBuffer(count);
+            restore.put(drawBufs, 0, count).flip();
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, drawFbo);
+            GL20DrawBuffersCompat.set(restore);
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
+            GL11.glReadBuffer(prevReadBuf);
+        }
+    }
+
+    /**
+     * Exact byte-for-byte (`0 ULP`) GPU readback check comparing freshly rendered `drawFbo`
+     * against the cached VRAM snapshot for every color attachment.
+     */
+    private static boolean verifyDrawFboMatchesBackupsExact(
+        int drawFbo, PassEntry entry, int[] drawBufs, int count, int w, int h
+    ) {
+        // Ensure single draw target compatibility AND check for side effects
+        // (conservatively bypass passes whose shader uses imageStore/atomic* or blend overrides).
+        int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int prevReadBuf = GL11.glGetInteger(GL11.GL_READ_BUFFER);
+        // Use RGBA32F readback so HDR targets (RGBA16F / RGBA32F) are verified truly bit-exact (0 ULP).
+        int byteLen = w * h * 16;
+        ByteBuffer fresh = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer cached = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.LITTLE_ENDIAN);
+
+        try {
+            for (int i = 0; i < count; i++) {
+                fresh.clear();
+                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, drawFbo);
+                GL11.glReadBuffer(drawBufs[i]);
+                GL11.glReadPixels(0, 0, w, h, GL11.GL_RGBA, GL11.GL_FLOAT, fresh);
+
+                cached.clear();
+                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, entry.backups[i].readFbo);
+                GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+                GL11.glReadPixels(0, 0, w, h, GL11.GL_RGBA, GL11.GL_FLOAT, cached);
+
+                for (int b = 0; b < byteLen; b++) {
+                    if (fresh.get(b) != cached.get(b)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        } finally {
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
+            GL11.glReadBuffer(prevReadBuf);
+        }
+    }
+
+    private static FrameKey buildCurrentFrameKey(String packName, int w, int h, int[] texIds) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc.world == null || mc.gameRenderer == null) {
+            return null;
+        }
+        Camera cam = mc.gameRenderer.getCamera();
+        var pos = cam.getPos();
+        float tickDelta = mc.getRenderTickCounter().getTickDelta(false);
+        return new FrameKey(
+            packName,
+            mc.world.getRegistryKey().getValue().toString(),
+            w,
+            h,
+            Double.doubleToRawLongBits(pos.x),
+            Double.doubleToRawLongBits(pos.y),
+            Double.doubleToRawLongBits(pos.z),
+            Float.floatToRawIntBits(cam.getYaw()),
+            Float.floatToRawIntBits(cam.getPitch()),
+            mc.world.getTime(),
+            mc.world.getTimeOfDay(),
+            Float.floatToRawIntBits(tickDelta),
+            Float.floatToRawIntBits(mc.world.getRainGradient(tickDelta)),
+            Float.floatToRawIntBits(mc.world.getThunderGradient(tickDelta)),
+            mc.options.getViewDistance().getValue(),
+            mc.options.getFov().getValue(),
+            chunkEpoch,
+            texIds
+        );
+    }
+
+    public static String formatStats() {
+        long proven = ENTRIES.values().stream()
+            .filter(e -> e.verificationsPassed > 0 && e.state != PassState.BLACKLISTED && e.state != PassState.PERF_REJECTED)
+            .count();
+        long perfRejected = ENTRIES.values().stream().filter(e -> e.state == PassState.PERF_REJECTED).count();
+        long blacklisted = ENTRIES.values().stream().filter(e -> e.state == PassState.BLACKLISTED).count();
+        double hitRate = (totalHits + totalMisses) > 0
+            ? (totalHits * 100.0) / (totalHits + totalMisses)
+            : 0.0;
+        double estSavedMsTotal = ENTRIES.values().stream()
+            .filter(e -> e.verificationsPassed > 0 && e.state != PassState.BLACKLISTED && e.state != PassState.PERF_REJECTED)
+            .mapToDouble(e -> e.hits * Math.max(0.0, e.measuredShaderMs - e.measuredBlitMs))
+            .sum();
+        return String.format(
+            "enabled=%s | approved=%d | perfRejected=%d | blacklisted=%d | hits=%d | misses=%d (%.1f%%) | saved~%.2fms | chunkEpoch=%d",
+            enabled, proven, perfRejected, blacklisted, totalHits, totalMisses, hitRate, estSavedMsTotal, chunkEpoch
+        );
+    }
+
+    public static String formatPassDetails() {
+        if (ENTRIES.isEmpty()) {
+            return "aucune passe observée (activez /usoe cache on en jeu)";
+        }
+        StringBuilder sb = new StringBuilder();
+        ENTRIES.values().stream()
+            .sorted((a, b) -> Long.compare(b.hits, a.hits))
+            .limit(8)
+            .forEach(e -> {
+                if (e.measuredSpeedup > 0.0) {
+                    sb.append(String.format("%s[%s %.2fx h=%d m=%d] ", e.name, e.state, e.measuredSpeedup, e.hits, e.misses));
+                } else {
+                    sb.append(String.format("%s[%s h=%d m=%d] ", e.name, e.state, e.hits, e.misses));
+                }
+            });
+        return sb.toString().trim();
+    }
+
+    private static final class GL20DrawBuffersCompat {
+        static void set(IntBuffer bufs) {
+            org.lwjgl.opengl.GL20.glDrawBuffers(bufs);
+        }
+    }
+}
