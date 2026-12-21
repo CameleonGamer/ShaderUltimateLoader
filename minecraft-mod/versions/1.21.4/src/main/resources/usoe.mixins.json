@@ -15,7 +15,8 @@
     "MinecraftClientAccessor",
     "WindowAccessor",
     "WorldRendererViewportMixin",
-    "GlStateManagerViewportMixin"
+    "GlStateManagerViewportMixin",
+    "GlShaderOptimizeMixin"
   ],
   "injectors": {
     "defaultRequire": 1

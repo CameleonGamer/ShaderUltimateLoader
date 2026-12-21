@@ -69,7 +69,8 @@ public final class UsoeCommands {
                         + " | compositeCache=" + CompositePassCache.isEnabled()
                         + " | shadowCache=" + ShadowPassCache.isEnabled() + "(" + ShadowPassCache.getMode() + ")"
                         + " | lod=" + ShaderLodController.getMode() + "(" + ShaderLodController.getActiveTier() + ")"
-                        + " | res=" + DynamicResController.getMode() + "(" + Math.round(DynamicResController.getActiveScale() * 100.0f) + "%)"));
+                        + " | res=" + DynamicResController.getMode() + "(" + Math.round(DynamicResController.getActiveScale() * 100.0f) + "%)"
+                        + " | glsl=" + GlslMemoryOptimizer.getMode()));
                     return 1;
                 }))
             .then(ClientCommandManager.literal("passes")
@@ -579,6 +580,39 @@ public final class UsoeCommands {
                 .executes(ctx -> {
                     ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes: " + DynamicResController.formatStatus()));
                     ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe res off|quality|balanced|perf|ultra|auto|status | scale <35-100> | sharp <0-100> | target <24-240>"));
+                    return 1;
+                }))
+            .then(ClientCommandManager.literal("glsl")
+                .then(ClientCommandManager.literal("off").executes(ctx -> {
+                    GlslMemoryOptimizer.setMode(GlslMemoryOptimizer.Mode.OFF);
+                    ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r GLSL Optimizer = §aOFF§r (0 ULP strict). Rechargez le shader (F3+R) pour appliquer."));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("safe").executes(ctx -> {
+                    GlslMemoryOptimizer.setMode(GlslMemoryOptimizer.Mode.SAFE);
+                    ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r GLSL Optimizer = §aSAFE§r (pow/sqrt/inversesqrt algébriques en mémoire, zéro modif .zip). Appuyez sur §fF3+R§r pour recompiler."));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("perf").executes(ctx -> {
+                    GlslMemoryOptimizer.setMode(GlslMemoryOptimizer.Mode.PERF);
+                    ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r GLSL Optimizer = §ePERF§r (SAFE + cap boucles ray/volumetric/AO à " + GlslMemoryOptimizer.getLoopScalePct() + "% en mémoire, résolution native nette !). Appuyez sur §fF3+R§r pour recompiler."));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("loops")
+                    .then(ClientCommandManager.argument("pct", IntegerArgumentType.integer(30, 100))
+                        .executes(ctx -> {
+                            int pct = IntegerArgumentType.getInteger(ctx, "pct");
+                            GlslMemoryOptimizer.setLoopScalePct(pct);
+                            ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r GLSL Optimizer loopScale=" + pct + "%. Appuyez sur §fF3+R§r pour recompiler."));
+                            return 1;
+                        })))
+                .then(ClientCommandManager.literal("status").executes(ctx -> {
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r GLSL: " + GlslMemoryOptimizer.formatStatus()));
+                    return 1;
+                }))
+                .executes(ctx -> {
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r GLSL: " + GlslMemoryOptimizer.formatStatus()));
+                    ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe glsl off|safe|perf|status | loops <30-100>  (puis F3+R pour recompiler)"));
                     return 1;
                 }))
             .then(ClientCommandManager.literal("profile")
