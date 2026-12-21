@@ -69,6 +69,10 @@ public abstract class ShadowRendererCacheMixin implements ShadowRendererAccess {
 
     @Inject(method = "renderShadows", at = @At("HEAD"), cancellable = true, remap = false)
     private void usoe$beforeRenderShadows(LevelRendererAccessor accessor, Camera camera, CallbackInfo ci) {
+        if (ShaderLodController.shouldSkipAllShadows()) {
+            ci.cancel();
+            return;
+        }
         if (ShadowPassCache.beforeRenderShadows(targets, compositeRenderer, resolution, halfPlaneLength)) {
             ci.cancel();
         }

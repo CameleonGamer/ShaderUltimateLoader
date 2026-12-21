@@ -453,6 +453,28 @@ public final class UsoeCommands {
                         ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShaderLOD behind-camera entity shadow culling = OFF"));
                         return 1;
                     })))
+                .then(ClientCommandManager.literal("occlusion")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShaderLodController.setCullOccludedEntities(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShaderLOD raycast d'occlusion des ombres d'entités = ON (bulle 6m)."));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShaderLodController.setCullOccludedEntities(false);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShaderLOD raycast d'occlusion = OFF"));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("skyskip")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShaderLodController.setSkySkipEnabled(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShaderLOD skySkip (coupe ShadowRenderer en grotte/intérieur sans ciel) = ON"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShaderLodController.setSkySkipEnabled(false);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShaderLOD skySkip = OFF"));
+                        return 1;
+                    })))
                 .then(ClientCommandManager.literal("status").executes(ctx -> {
                     ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r LOD: " + ShaderLodController.formatStatus()));
                     return 1;

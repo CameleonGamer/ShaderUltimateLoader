@@ -2,7 +2,14 @@ package dev.usoe.client;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Camera;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.LightType;
+import net.minecraft.world.RaycastContext;
 import org.joml.Vector3f;
 
 /**
@@ -63,11 +70,18 @@ public final class ShaderLodController {
 
     // Auto-adapt state (hysteresis)
     private static int tickCounter = 0;
+    private static int skyCheckCounter = 0;
     private static long culledEntities = 0L;
     private static long culledBehindEntities = 0L;
+    private static long culledOccludedEntities = 0L;
+    private static long skippedSkyFrames = 0L;
     private static long culledLayers = 0L;
     private static boolean cullBehindCamera = true;
+    private static boolean cullOccludedEntities = true;
+    private static boolean skySkipEnabled = true;
+    private static boolean skyOccludedNow = false;
     private static final float BEHIND_SAFE_RADIUS_SQ = 12.0f * 12.0f;
+    private static final float OCCLUSION_SAFE_RADIUS_SQ = 6.0f * 6.0f;
     private static final float BEHIND_DOT_THRESHOLD = -0.25f;
 
     private ShaderLodController() {}
@@ -111,6 +125,37 @@ public final class ShaderLodController {
 
     public static boolean isCullBehindCameraEnabled() {
         return cullBehindCamera;
+    }
+
+    public static void setCullOccludedEntities(boolean enabled) {
+        cullOccludedEntities = enabled;
+    }
+
+    public static boolean isCullOccludedEntitiesEnabled() {
+        return cullOccludedEntities;
+    }
+
+    public static void setSkySkipEnabled(boolean enabled) {
+        skySkipEnabled = enabled;
+        if (!enabled) {
+            skyOccludedNow = false;
+        }
+    }
+
+    public static boolean isSkySkipEnabled() {
+        return skySkipEnabled;
+    }
+
+    /**
+     * Returns {@code true} when {@code ShadowRenderer.renderShadows()} can be completely skipped
+     * because the player is inside a fully occluded cave/interior with zero sky light nearby.
+     */
+    public static boolean shouldSkipAllShadows() {
+        if (mode != Mode.OFF && skySkipEnabled && skyOccludedNow) {
+            skippedSkyFrames++;
+            return true;
+        }
+        return false;
     }
 
     public static void setOverrideShadowChunks(int chunks) {
@@ -201,19 +246,32 @@ public final class ShaderLodController {
         }
         // Visibility culling: skip shadow-map rendering for entities well behind the camera
         // (keeping a 12m safety bubble so shadows cast into view from just behind never pop).
-        if (cullBehindCamera && distSq > BEHIND_SAFE_RADIUS_SQ) {
-            MinecraftClient mc = MinecraftClient.getInstance();
-            if (mc != null && mc.gameRenderer != null) {
-                Camera cam = mc.gameRenderer.getCamera();
-                if (cam != null) {
-                    Vector3f fwd = cam.getHorizontalPlane();
-                    double invLen = 1.0 / Math.sqrt(distSq);
-                    double dot = (dx * fwd.x() + dy * fwd.y() + dz * fwd.z()) * invLen;
-                    if (dot < BEHIND_DOT_THRESHOLD) {
-                        culledBehindEntities++;
-                        culledEntities++;
-                        return true;
-                    }
+        MinecraftClient mc = MinecraftClient.getInstance();
+        Camera cam = (mc != null && mc.gameRenderer != null) ? mc.gameRenderer.getCamera() : null;
+        if (cullBehindCamera && distSq > BEHIND_SAFE_RADIUS_SQ && cam != null) {
+            Vector3f fwd = cam.getHorizontalPlane();
+            double invLen = 1.0 / Math.sqrt(distSq);
+            double dot = (dx * fwd.x() + dy * fwd.y() + dz * fwd.z()) * invLen;
+            if (dot < BEHIND_DOT_THRESHOLD) {
+                culledBehindEntities++;
+                culledEntities++;
+                return true;
+            }
+        }
+        // Line-of-sight occlusion culling: skip shadow-map rendering for entities strictly hidden
+        // behind solid opaque obstacles beyond a 6m safety radius.
+        if (cullOccludedEntities && distSq > OCCLUSION_SAFE_RADIUS_SQ && mc != null && mc.world != null) {
+            Vec3d from = new Vec3d(camX, camY, camZ);
+            Vec3d to = new Vec3d(entity.getX(), entity.getY() + entity.getHeight() * 0.5, entity.getZ());
+            BlockHitResult hit = mc.world.raycast(new RaycastContext(
+                from, to, RaycastContext.ShapeType.VISUAL, RaycastContext.FluidHandling.NONE, entity
+            ));
+            if (hit != null && hit.getType() == HitResult.Type.BLOCK) {
+                double hitDistSq = hit.getPos().squaredDistanceTo(from);
+                if (hitDistSq + 0.5 < distSq) {
+                    culledOccludedEntities++;
+                    culledEntities++;
+                    return true;
                 }
             }
         }
@@ -229,6 +287,17 @@ public final class ShaderLodController {
      * Adjusts {@link #activeTier} slowly with hysteresis based on live GPU {@code avgMs}.
      */
     public static void onClientTick() {
+        // Check sky occlusion every 10 ticks (~0.5s) when LOD + skySkip are enabled.
+        if (mode != Mode.OFF && skySkipEnabled) {
+            skyCheckCounter++;
+            if (skyCheckCounter >= 10) {
+                skyCheckCounter = 0;
+                updateSkyOcclusionState();
+            }
+        } else {
+            skyOccludedNow = false;
+        }
+
         if (mode != Mode.AUTO) {
             return;
         }
@@ -257,11 +326,28 @@ public final class ShaderLodController {
         }
     }
 
+    private static void updateSkyOcclusionState() {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc == null || mc.world == null || mc.player == null) {
+            skyOccludedNow = false;
+            return;
+        }
+        ClientWorld world = mc.world;
+        BlockPos base = BlockPos.ofFloored(mc.player.getEyePos());
+        int maxSky = world.getLightLevel(LightType.SKY, base);
+        if (maxSky == 0) maxSky = Math.max(maxSky, world.getLightLevel(LightType.SKY, base.north(4)));
+        if (maxSky == 0) maxSky = Math.max(maxSky, world.getLightLevel(LightType.SKY, base.south(4)));
+        if (maxSky == 0) maxSky = Math.max(maxSky, world.getLightLevel(LightType.SKY, base.east(4)));
+        if (maxSky == 0) maxSky = Math.max(maxSky, world.getLightLevel(LightType.SKY, base.west(4)));
+        if (maxSky == 0) maxSky = Math.max(maxSky, world.getLightLevel(LightType.SKY, base.up(3)));
+        skyOccludedNow = (maxSky == 0);
+    }
+
     public static String formatStatus() {
         int chunks = getEffectiveShadowChunks();
         int entDist = getEffectiveEntityDist();
         return String.format(
-            "mode=%s | tier=%s | target=%dFPS | shadowChunks=%s | entityDist=%s | cutout=%s | trans=%s | blockEnt=%s | behindCull=%s | culledEnt=%d (behind=%d) culledLayers=%d",
+            "mode=%s | tier=%s | target=%dFPS | shadowChunks=%s | entityDist=%s | cutout=%s | trans=%s | blockEnt=%s | behind=%s occ=%s skySkip=%s(%s) | culledEnt=%d (beh=%d occ=%d) skyFrames=%d culledLayers=%d",
             mode, activeTier, targetFps,
             chunks > 0 ? (chunks + "ch") : "pack",
             entDist > 0 ? (entDist + "m") : "pack",
@@ -269,7 +355,10 @@ public final class ShaderLodController {
             isTranslucentShadowsEnabled() ? "ON" : "OFF",
             isBlockEntityShadowsEnabled() ? "ON" : "OFF",
             cullBehindCamera ? "ON" : "OFF",
-            culledEntities, culledBehindEntities, culledLayers
+            cullOccludedEntities ? "ON" : "OFF",
+            skySkipEnabled ? "ON" : "OFF",
+            skyOccludedNow ? "SKIPPING" : "CLEAR",
+            culledEntities, culledBehindEntities, culledOccludedEntities, skippedSkyFrames, culledLayers
         );
     }
 }
