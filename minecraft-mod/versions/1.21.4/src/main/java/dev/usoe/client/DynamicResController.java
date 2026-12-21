@@ -198,11 +198,13 @@ public final class DynamicResController {
                 worldFb = new SimpleFramebuffer(scaledW, scaledH, true);
                 worldFb.setClearColor(0.0f, 0.0f, 0.0f, 0.0f);
                 worldFb.setTexFilter(GL11.GL_LINEAR);
+                worldFb.clear();
                 LOGGER.info("[USOE] DynamicRes created worldFb {}x{} (native {}x{}, scale={})",
                     scaledW, scaledH, winW, winH, String.format("%.2f", activeScale));
             } else if (worldFb.textureWidth != scaledW || worldFb.textureHeight != scaledH) {
                 worldFb.resize(scaledW, scaledH);
                 worldFb.setTexFilter(GL11.GL_LINEAR);
+                worldFb.clear();
                 LOGGER.info("[USOE] DynamicRes resized worldFb {}x{} (native {}x{}, scale={})",
                     scaledW, scaledH, winW, winH, String.format("%.2f", activeScale));
             }
@@ -215,6 +217,8 @@ public final class DynamicResController {
 
             accessor.usoe$setFramebuffer(worldFb);
             worldFb.beginWrite(true);
+            GL11.glDepthMask(true);
+            GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
             swappedThisFrame = true;
         } catch (Throwable t) {
             LOGGER.error("[USOE] DynamicRes beginWorldRender failed; disabling cleanly (F-04).", t);
@@ -240,6 +244,10 @@ public final class DynamicResController {
             // Hardware linear upscale blit: worldFb (scaled) -> mainFb (native full-res)
             int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
             int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+            boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+            if (scissorWasEnabled) {
+                GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            }
 
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, worldFb.fbo);
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, mainFb.fbo);
@@ -252,9 +260,13 @@ public final class DynamicResController {
 
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
+            if (scissorWasEnabled) {
+                GL11.glEnable(GL11.GL_SCISSOR_TEST);
+            }
 
             // Re-bind native mainFb with full viewport for crisp HUD/GUI rendering
             mainFb.beginWrite(true);
+            GL11.glViewport(0, 0, lastWinW, lastWinH);
             upscaledFrames++;
         } catch (Throwable t) {
             LOGGER.error("[USOE] DynamicRes endWorldRender failed; disabling cleanly (F-04).", t);
