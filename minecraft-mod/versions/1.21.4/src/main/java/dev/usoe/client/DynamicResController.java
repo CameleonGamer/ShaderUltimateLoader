@@ -67,6 +67,7 @@ public final class DynamicResController {
     private static int savedWindowFbW = -1;
     private static int savedWindowFbH = -1;
     private static boolean swappedThisFrame = false;
+    private static boolean inViewportRedirect = false;
     private static boolean loggedEntityViewport = false;
     private static int lastWinW = 0;
     private static int lastWinH = 0;
@@ -333,6 +334,27 @@ public final class DynamicResController {
             restoreIfSwapped();
             releaseWorldFb();
         }
+    }
+
+    /**
+     * Intercepts {@code GlStateManager._viewport(0, 0, nativeW, nativeH)} while {@code worldFb}
+     * is bound and re-issues it with {@code (0, 0, scaledW, scaledH)} so entities, particles,
+     * weather, clouds, and hand all share the exact same scaled viewport.
+     */
+    public static boolean redirectViewportIfNative(int x, int y, int width, int height) {
+        if (inViewportRedirect || !swappedThisFrame || lastScaledW <= 0 || lastScaledH <= 0) {
+            return false;
+        }
+        if (x == 0 && y == 0 && width == lastWinW && height == lastWinH) {
+            inViewportRedirect = true;
+            try {
+                RenderSystem.viewport(0, 0, lastScaledW, lastScaledH);
+            } finally {
+                inViewportRedirect = false;
+            }
+            return true;
+        }
+        return false;
     }
 
     /**

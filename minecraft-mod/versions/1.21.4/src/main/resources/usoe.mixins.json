@@ -14,7 +14,8 @@
     "IrisRenderSystemImageGuardMixin",
     "MinecraftClientAccessor",
     "WindowAccessor",
-    "WorldRendererViewportMixin"
+    "WorldRendererViewportMixin",
+    "GlStateManagerViewportMixin"
   ],
   "injectors": {
     "defaultRequire": 1
