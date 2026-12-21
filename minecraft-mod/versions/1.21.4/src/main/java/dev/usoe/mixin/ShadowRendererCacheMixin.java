@@ -90,7 +90,8 @@ public abstract class ShadowRendererCacheMixin implements ShadowRendererAccess {
         method = "renderShadows",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/irisshaders/iris/mixin/LevelRendererAccessor;invokeRenderSectionLayer(Lnet/minecraft/client/render/RenderLayer;DDDLorg/joml/Matrix4f;Lorg/joml/Matrix4f;)V"
+            target = "Lnet/irisshaders/iris/mixin/LevelRendererAccessor;invokeRenderSectionLayer(Lnet/minecraft/client/render/RenderLayer;DDDLorg/joml/Matrix4f;Lorg/joml/Matrix4f;)V",
+            remap = true
         ),
         remap = false
     )
@@ -121,7 +122,8 @@ public abstract class ShadowRendererCacheMixin implements ShadowRendererAccess {
         method = "renderEntities",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/irisshaders/iris/mixin/LevelRendererAccessor;invokeRenderEntity(Lnet/minecraft/entity/Entity;DDDFLnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/VertexConsumerProvider;)V"
+            target = "Lnet/irisshaders/iris/mixin/LevelRendererAccessor;invokeRenderEntity(Lnet/minecraft/entity/Entity;DDDFLnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/VertexConsumerProvider;)V",
+            remap = true
         ),
         remap = false
     )
@@ -143,7 +145,8 @@ public abstract class ShadowRendererCacheMixin implements ShadowRendererAccess {
         method = "renderShadows",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/irisshaders/iris/shadows/ShadowRenderingState;renderBlockEntities(Lnet/irisshaders/iris/shadows/ShadowRenderer;Lnet/minecraft/client/render/BufferBuilderStorage;Lnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/Camera;DDDFZZ)I"
+            target = "Lnet/irisshaders/iris/shadows/ShadowRenderingState;renderBlockEntities(Lnet/irisshaders/iris/shadows/ShadowRenderer;Lnet/minecraft/client/render/BufferBuilderStorage;Lnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/Camera;DDDFZZ)I",
+            remap = true
         ),
         remap = false
     )
