@@ -1,5 +1,6 @@
 package dev.usoe.client;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import dev.usoe.mixin.MinecraftClientAccessor;
 import dev.usoe.mixin.WindowAccessor;
 import net.irisshaders.iris.api.v0.IrisApi;
@@ -66,6 +67,7 @@ public final class DynamicResController {
     private static int savedWindowFbW = -1;
     private static int savedWindowFbH = -1;
     private static boolean swappedThisFrame = false;
+    private static boolean loggedEntityViewport = false;
     private static int lastWinW = 0;
     private static int lastWinH = 0;
     private static int lastScaledW = 0;
@@ -323,13 +325,33 @@ public final class DynamicResController {
 
             // Re-bind native mainFb with full viewport for crisp HUD/GUI rendering
             mainFb.beginWrite(true);
-            GL11.glViewport(0, 0, lastWinW, lastWinH);
+            RenderSystem.viewport(0, 0, lastWinW, lastWinH);
             upscaledFrames++;
         } catch (Throwable t) {
             LOGGER.error("[USOE] DynamicRes endWorldRender failed; disabling cleanly (F-04).", t);
             failedGuard = true;
             restoreIfSwapped();
             releaseWorldFb();
+        }
+    }
+
+    /**
+     * Guards against any pass resetting the GL viewport to native window dimensions before
+     * {@code WorldRenderer.renderEntities} draws into the scaled {@code worldFb}.
+     */
+    public static void enforceScaledViewportIfSwapped() {
+        if (!swappedThisFrame || lastScaledW <= 0 || lastScaledH <= 0) {
+            return;
+        }
+        int[] vp = new int[4];
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, vp);
+        if (!loggedEntityViewport) {
+            loggedEntityViewport = true;
+            LOGGER.info("[USOE] DynamicRes renderEntities entry viewport=({},{},{}x{}) expected=({}x{})",
+                vp[0], vp[1], vp[2], vp[3], lastScaledW, lastScaledH);
+        }
+        if (vp[2] != lastScaledW || vp[3] != lastScaledH || vp[0] != 0 || vp[1] != 0) {
+            RenderSystem.viewport(0, 0, lastScaledW, lastScaledH);
         }
     }
 
@@ -402,7 +424,7 @@ public final class DynamicResController {
             if (depthMaskWas) GL11.glDepthMask(false);
 
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.fbo);
-            GL11.glViewport(0, 0, lastWinW, lastWinH);
+            RenderSystem.viewport(0, 0, lastWinW, lastWinH);
 
             GL20.glUseProgram(casProgram);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, src.getColorAttachment());

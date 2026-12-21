@@ -13,7 +13,8 @@
     "IrisPipelineShadowCacheMixin",
     "IrisRenderSystemImageGuardMixin",
     "MinecraftClientAccessor",
-    "WindowAccessor"
+    "WindowAccessor",
+    "WorldRendererViewportMixin"
   ],
   "injectors": {
     "defaultRequire": 1
