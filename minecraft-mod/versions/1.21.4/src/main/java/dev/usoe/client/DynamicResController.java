@@ -1,6 +1,7 @@
 package dev.usoe.client;
 
 import dev.usoe.mixin.MinecraftClientAccessor;
+import dev.usoe.mixin.WindowAccessor;
 import net.irisshaders.iris.api.v0.IrisApi;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gl.Framebuffer;
@@ -62,6 +63,8 @@ public final class DynamicResController {
     // Persistent scaled world framebuffer
     private static SimpleFramebuffer worldFb = null;
     private static Framebuffer savedMainFb = null;
+    private static int savedWindowFbW = -1;
+    private static int savedWindowFbH = -1;
     private static boolean swappedThisFrame = false;
     private static int lastWinW = 0;
     private static int lastWinH = 0;
@@ -277,6 +280,12 @@ public final class DynamicResController {
             lastScaledH = scaledH;
             savedMainFb = mainFb;
 
+            WindowAccessor windowAcc = (WindowAccessor) (Object) client.getWindow();
+            savedWindowFbW = windowAcc.usoe$getFramebufferWidth();
+            savedWindowFbH = windowAcc.usoe$getFramebufferHeight();
+            windowAcc.usoe$setFramebufferWidth(scaledW);
+            windowAcc.usoe$setFramebufferHeight(scaledH);
+
             accessor.usoe$setFramebuffer(worldFb);
             worldFb.beginWrite(true);
             GL11.glDepthMask(true);
@@ -325,17 +334,24 @@ public final class DynamicResController {
     }
 
     private static void restoreIfSwapped() {
-        if (savedMainFb != null) {
-            try {
-                MinecraftClient client = MinecraftClient.getInstance();
-                if (client != null) {
+        try {
+            MinecraftClient client = MinecraftClient.getInstance();
+            if (client != null) {
+                if (savedMainFb != null) {
                     ((MinecraftClientAccessor) client).usoe$setFramebuffer(savedMainFb);
                 }
-            } catch (Throwable ignored) {
-                // Best-effort restore
+                if (savedWindowFbW > 0 && savedWindowFbH > 0 && client.getWindow() != null) {
+                    WindowAccessor windowAcc = (WindowAccessor) (Object) client.getWindow();
+                    windowAcc.usoe$setFramebufferWidth(savedWindowFbW);
+                    windowAcc.usoe$setFramebufferHeight(savedWindowFbH);
+                }
             }
+        } catch (Throwable ignored) {
+            // Best-effort restore
         }
         savedMainFb = null;
+        savedWindowFbW = -1;
+        savedWindowFbH = -1;
         swappedThisFrame = false;
     }
 
