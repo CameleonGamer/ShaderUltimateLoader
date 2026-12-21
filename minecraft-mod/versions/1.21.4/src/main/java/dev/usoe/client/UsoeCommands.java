@@ -160,9 +160,42 @@ public final class UsoeCommands {
                 .then(ClientCommandManager.literal("on")
                     .executes(ctx -> {
                         CompositePassCache.setEnabled(true);
-                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r Cache inter-frames CompositeRenderer ACTIVÉ (auto-vérification 0 ULP stricte + liste noire auto si divergence)."));
+                        String note = CompositePassCache.getMode() == CompositePassCache.Mode.PERF
+                            ? "§ePERF (réutilisation alternée staggered, interval=" + CompositePassCache.getPerfInterval() + ", non 0-ULP)§r"
+                            : "§aSTRICT (auto-vérification 0 ULP + dual-gate >= 1.05x)§r";
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r Cache inter-frames CompositeRenderer ACTIVÉ en mode " + note));
                         return 1;
                     }))
+                .then(ClientCommandManager.literal("mode")
+                    .then(ClientCommandManager.literal("strict").executes(ctx -> {
+                        CompositePassCache.setMode(CompositePassCache.Mode.STRICT);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r Cache mode = §aSTRICT (0 ULP)§r."));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("perf").executes(ctx -> {
+                        CompositePassCache.setMode(CompositePassCache.Mode.PERF);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r Cache mode = §ePERF (opt-in non 0-ULP, interval=" + CompositePassCache.getPerfInterval() + ", staggered)§r."));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("interval")
+                    .then(ClientCommandManager.argument("n", IntegerArgumentType.integer(1, 4))
+                        .executes(ctx -> {
+                            int n = IntegerArgumentType.getInteger(ctx, "n");
+                            CompositePassCache.setPerfInterval(n);
+                            ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r Cache PERF interval=" + n + " (1 = chaque frame, 2 = 1/2 staggered, 3-4 = plus agressif)."));
+                            return 1;
+                        })))
+                .then(ClientCommandManager.literal("deferred")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        CompositePassCache.setPerfSkipDeferred(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r Cache PERF inclut les passes deferred = ON"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        CompositePassCache.setPerfSkipDeferred(false);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r Cache PERF inclut les passes deferred = OFF"));
+                        return 1;
+                    })))
                 .then(ClientCommandManager.literal("off")
                     .executes(ctx -> {
                         CompositePassCache.setEnabled(false);

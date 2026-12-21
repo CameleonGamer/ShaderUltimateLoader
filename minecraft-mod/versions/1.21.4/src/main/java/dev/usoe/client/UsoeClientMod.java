@@ -228,6 +228,7 @@ public final class UsoeClientMod implements ClientModInitializer {
 
     public static void onFrameEnd() {
         if (nativeInitialized) {
+            CompositePassCache.onFrameEnd();
             IrisPassProfiler.onFrameEnd();
             TIMER_PROBE.endFrame();
         }

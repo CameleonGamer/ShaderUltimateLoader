@@ -38,6 +38,11 @@ public final class CompositePassCache {
     private static final int MAX_ATTACHMENTS = 8;
     private static final int MAX_VERIFY_PIXELS = 2560 * 1440; // guard memory during 1-time 0 ULP proof
 
+    public enum Mode {
+        STRICT, // Default: 0 ULP bit-exact + GL_TIMESTAMP >= 1.05x dual-gate
+        PERF    // Opt-in (NOT 0 ULP): staggered alternating-frame reuse for heavy deferred/composite passes
+    }
+
     public enum PassState {
         COLD,           // no snapshot yet
         VERIFYING,      // snapshot exists; next matching key re-executes + verifies 0 ULP + dual-gate
@@ -173,6 +178,12 @@ public final class CompositePassCache {
 
     private static final Map<String, PassEntry> ENTRIES = new HashMap<>();
     private static boolean enabled = false;
+    private static Mode mode = Mode.STRICT;
+    private static int perfInterval = 2; // 2 = alternating every other frame (staggered)
+    private static long perfFrameCounter = 0L;
+    private static boolean perfSkipDeferred = true;
+    private static long perfHits = 0L;
+    private static long perfMisses = 0L;
     private static long chunkEpoch = 0L;
     private static String activePackSnapshot = "";
 
@@ -182,6 +193,32 @@ public final class CompositePassCache {
     private static int blitSampleCount = 0;
 
     private CompositePassCache() {}
+
+    public static Mode getMode() {
+        return mode;
+    }
+
+    public static void setMode(Mode newMode) {
+        if (newMode == null || newMode == mode) return;
+        mode = newMode;
+        reset();
+    }
+
+    public static int getPerfInterval() {
+        return perfInterval;
+    }
+
+    public static void setPerfInterval(int interval) {
+        perfInterval = Math.max(1, Math.min(4, interval));
+    }
+
+    public static boolean isPerfSkipDeferred() {
+        return perfSkipDeferred;
+    }
+
+    public static void setPerfSkipDeferred(boolean value) {
+        perfSkipDeferred = value;
+    }
 
     public static boolean isEnabled() {
         return enabled;
@@ -205,8 +242,14 @@ public final class CompositePassCache {
         ENTRIES.clear();
         totalHits = 0L;
         totalMisses = 0L;
+        perfHits = 0L;
+        perfMisses = 0L;
         totalBlitNs = 0L;
         blitSampleCount = 0;
+    }
+
+    public static void onFrameEnd() {
+        perfFrameCounter++;
     }
 
     public static void executeOrReuseQuad(
@@ -287,6 +330,50 @@ public final class CompositePassCache {
         FrameKey key = buildCurrentFrameKey(currentPack, w, h, Arrays.copyOf(texIds, count));
         if (key == null) {
             renderer.renderQuad();
+            return;
+        }
+
+        // Opt-in PERF mode (NOT 0 ULP): staggered alternating-frame reuse for heavy composite/deferred passes
+        if (mode == Mode.PERF && perfInterval > 1) {
+            String lower = passName.toLowerCase();
+            boolean isFinal = lower.equals("final") || lower.endsWith("_final");
+            boolean isDeferred = lower.contains("deferred");
+            if (isFinal || (isDeferred && !perfSkipDeferred)) {
+                renderer.renderQuad();
+                return;
+            }
+            // Fast camera turn / teleport guard: force fresh render to prevent ghosting
+            boolean fastMove = false;
+            if (entry.lastKey != null && entry.backups.length == count && entry.lastKey.viewW == w && entry.lastKey.viewH == h) {
+                float dyaw = Math.abs(Float.intBitsToFloat(key.yawBits) - Float.intBitsToFloat(entry.lastKey.yawBits));
+                float dpitch = Math.abs(Float.intBitsToFloat(key.pitchBits) - Float.intBitsToFloat(entry.lastKey.pitchBits));
+                double dx = Double.longBitsToDouble(key.camXBits) - Double.longBitsToDouble(entry.lastKey.camXBits);
+                double dy = Double.longBitsToDouble(key.camYBits) - Double.longBitsToDouble(entry.lastKey.camYBits);
+                double dz = Double.longBitsToDouble(key.camZBits) - Double.longBitsToDouble(entry.lastKey.camZBits);
+                double distSq = dx * dx + dy * dy + dz * dz;
+                fastMove = (dyaw > 12.0f || dpitch > 12.0f || distSq > 64.0);
+            }
+            int phase = Math.floorMod(passName.hashCode(), perfInterval);
+            boolean isRefreshFrame = (entry.backups.length != count)
+                || entry.lastKey == null
+                || entry.lastKey.viewW != w
+                || entry.lastKey.viewH != h
+                || !entry.lastKey.packName.equals(currentPack)
+                || fastMove
+                || ((perfFrameCounter % perfInterval) == phase);
+            if (!isRefreshFrame) {
+                blitAllBackupsToDrawFbo(drawFbo, entry, drawBufs, count, w, h);
+                entry.hits++;
+                perfHits++;
+                totalHits++;
+                return;
+            }
+            renderer.renderQuad();
+            snapshotDrawFboToBackups(drawFbo, entry, texFmts, drawBufs, count, w, h);
+            entry.lastKey = key;
+            entry.misses++;
+            perfMisses++;
+            totalMisses++;
             return;
         }
 
@@ -540,8 +627,9 @@ public final class CompositePassCache {
             .mapToDouble(e -> e.hits * Math.max(0.0, e.measuredShaderMs - e.measuredBlitMs))
             .sum();
         return String.format(
-            "enabled=%s | approved=%d | perfRejected=%d | blacklisted=%d | hits=%d | misses=%d (%.1f%%) | saved~%.2fms | chunkEpoch=%d",
-            enabled, proven, perfRejected, blacklisted, totalHits, totalMisses, hitRate, estSavedMsTotal, chunkEpoch
+            "enabled=%s | mode=%s | interval=%d def=%s | approved=%d | perfRejected=%d | blacklisted=%d | hits=%d misses=%d (%.1f%%) | perfHits=%d | saved~%.2fms | chunkEpoch=%d",
+            enabled, mode, perfInterval, perfSkipDeferred ? "ON" : "OFF",
+            proven, perfRejected, blacklisted, totalHits, totalMisses, hitRate, perfHits, estSavedMsTotal, chunkEpoch
         );
     }
 
