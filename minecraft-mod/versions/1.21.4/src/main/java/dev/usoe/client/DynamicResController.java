@@ -6,6 +6,8 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gl.Framebuffer;
 import net.minecraft.client.gl.SimpleFramebuffer;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,6 +51,7 @@ public final class DynamicResController {
     private static Mode mode = Mode.OFF;
     private static float activeScale = 1.00f;
     private static float manualScale = -1.0f;
+    private static float sharpness = 0.60f; // 0.0 = pure GL_LINEAR, 1.0 = max CAS sharpening
     private static int targetFps = 60;
 
     // Auto-adapt state (hysteresis over 40 ticks ~ 2s so RenderTargets don't churn)
@@ -67,6 +70,57 @@ public final class DynamicResController {
     private static long upscaledFrames = 0L;
     private static boolean failedGuard = false;
 
+    // Portable OpenGL 3.2 Core (GLSL 150) Contrast-Adaptive Sharpening (CAS) upscaler
+    // Compatible with AMD, NVIDIA, and Intel GPUs. Falls back cleanly to GL_LINEAR on error (F-04).
+    private static int casProgram = 0;
+    private static int casVao = 0;
+    private static int casUniformTex = -1;
+    private static int casUniformTexelSize = -1;
+    private static int casUniformSharpness = -1;
+    private static boolean casInitAttempted = false;
+    private static boolean casAvailable = false;
+
+    private static final String CAS_VERT_SRC = """
+        #version 150 core
+        out vec2 vUv;
+        void main() {
+            vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+            vUv = pos * 0.5 + 0.5;
+            gl_Position = vec4(pos, 0.0, 1.0);
+        }
+        """;
+
+    private static final String CAS_FRAG_SRC = """
+        #version 150 core
+        in vec2 vUv;
+        out vec4 fragColor;
+        uniform sampler2D uTex;
+        uniform vec2 uTexelSize;
+        uniform float uSharpness;
+
+        void main() {
+            vec3 c = texture(uTex, vUv).rgb;
+            vec3 n = texture(uTex, vUv + vec2(0.0, -uTexelSize.y)).rgb;
+            vec3 s = texture(uTex, vUv + vec2(0.0,  uTexelSize.y)).rgb;
+            vec3 w = texture(uTex, vUv + vec2(-uTexelSize.x, 0.0)).rgb;
+            vec3 e = texture(uTex, vUv + vec2( uTexelSize.x, 0.0)).rgb;
+
+            // Contrast-adaptive min/max envelope (AMD FidelityFX CAS-inspired, GLSL 150 portable)
+            vec3 mn = min(min(min(n, s), min(w, e)), c);
+            vec3 mx = max(max(max(n, s), max(w, e)), c);
+            vec3 rcpMx = 1.0 / max(mx, vec3(1e-5));
+            vec3 amp = clamp(min(mn, 1.0 - mx) * rcpMx, 0.0, 1.0);
+            amp = sqrt(amp);
+
+            float peak = -1.0 / mix(8.0, 5.0, clamp(uSharpness, 0.0, 1.0));
+            vec3 wgt = amp * peak;
+            vec3 rcpWgt = 1.0 / (1.0 + 4.0 * wgt);
+            vec3 sharpened = (c + (n + s + w + e) * wgt) * rcpWgt;
+
+            fragColor = vec4(clamp(sharpened, 0.0, 1.0), 1.0);
+        }
+        """;
+
     private DynamicResController() {}
 
     public static Mode getMode() {
@@ -79,6 +133,14 @@ public final class DynamicResController {
 
     public static int getTargetFps() {
         return targetFps;
+    }
+
+    public static float getSharpness() {
+        return sharpness;
+    }
+
+    public static void setSharpness(float value) {
+        sharpness = Math.max(0.0f, Math.min(1.0f, value));
     }
 
     public static boolean isActive() {
@@ -241,27 +303,13 @@ public final class DynamicResController {
         try {
             restoreIfSwapped();
 
-            // Hardware linear upscale blit: worldFb (scaled) -> mainFb (native full-res)
-            int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
-            int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-            boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
-            if (scissorWasEnabled) {
-                GL11.glDisable(GL11.GL_SCISSOR_TEST);
-            }
-
-            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, worldFb.fbo);
-            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, mainFb.fbo);
-            GL30.glBlitFramebuffer(
-                0, 0, lastScaledW, lastScaledH,
-                0, 0, lastWinW, lastWinH,
-                GL11.GL_COLOR_BUFFER_BIT,
-                GL11.GL_LINEAR
-            );
-
-            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
-            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
-            if (scissorWasEnabled) {
-                GL11.glEnable(GL11.GL_SCISSOR_TEST);
+            // Upscale worldFb (scaled) -> mainFb (native full-res)
+            // Use portable GLSL 150 CAS sharpening when sharpness > 0 and compiled cleanly;
+            // fall back transparently to hardware GL_LINEAR blit otherwise (F-04).
+            if (sharpness > 0.005f && ensureCasReady()) {
+                upscaleWithCas(worldFb, mainFb);
+            } else {
+                upscaleWithLinearBlit(worldFb, mainFb);
             }
 
             // Re-bind native mainFb with full viewport for crisp HUD/GUI rendering
@@ -291,9 +339,148 @@ public final class DynamicResController {
         swappedThisFrame = false;
     }
 
+    private static void upscaleWithLinearBlit(SimpleFramebuffer src, Framebuffer dst) {
+        int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        if (scissorWasEnabled) {
+            GL11.glDisable(GL11.GL_SCISSOR_TEST);
+        }
+
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, src.fbo);
+        GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.fbo);
+        GL30.glBlitFramebuffer(
+            0, 0, lastScaledW, lastScaledH,
+            0, 0, lastWinW, lastWinH,
+            GL11.GL_COLOR_BUFFER_BIT,
+            GL11.GL_LINEAR
+        );
+
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
+        GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
+        if (scissorWasEnabled) {
+            GL11.glEnable(GL11.GL_SCISSOR_TEST);
+        }
+    }
+
+    private static void upscaleWithCas(SimpleFramebuffer src, Framebuffer dst) {
+        int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+        int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+        int prevActiveTex = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        int prevReadFb = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int prevDrawFb = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        boolean blendWas = GL11.glIsEnabled(GL11.GL_BLEND);
+        boolean depthWas = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        boolean cullWas = GL11.glIsEnabled(GL11.GL_CULL_FACE);
+        boolean scissorWas = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        boolean depthMaskWas = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        int prevTex2D = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+
+        try {
+            if (blendWas) GL11.glDisable(GL11.GL_BLEND);
+            if (depthWas) GL11.glDisable(GL11.GL_DEPTH_TEST);
+            if (cullWas) GL11.glDisable(GL11.GL_CULL_FACE);
+            if (scissorWas) GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            if (depthMaskWas) GL11.glDepthMask(false);
+
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.fbo);
+            GL11.glViewport(0, 0, lastWinW, lastWinH);
+
+            GL20.glUseProgram(casProgram);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, src.getColorAttachment());
+            GL20.glUniform1i(casUniformTex, 0);
+            GL20.glUniform2f(casUniformTexelSize, 1.0f / lastScaledW, 1.0f / lastScaledH);
+            GL20.glUniform1f(casUniformSharpness, sharpness);
+
+            GL30.glBindVertexArray(casVao);
+            GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+        } finally {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex2D);
+            GL13.glActiveTexture(prevActiveTex);
+            GL30.glBindVertexArray(prevVao);
+            GL20.glUseProgram(prevProgram);
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFb);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFb);
+            if (depthMaskWas) GL11.glDepthMask(true);
+            if (blendWas) GL11.glEnable(GL11.GL_BLEND);
+            if (depthWas) GL11.glEnable(GL11.GL_DEPTH_TEST);
+            if (cullWas) GL11.glEnable(GL11.GL_CULL_FACE);
+            if (scissorWas) GL11.glEnable(GL11.GL_SCISSOR_TEST);
+        }
+    }
+
+    private static boolean ensureCasReady() {
+        if (casInitAttempted) {
+            return casAvailable;
+        }
+        casInitAttempted = true;
+        int vert = 0;
+        int frag = 0;
+        try {
+            vert = compileShader(GL20.GL_VERTEX_SHADER, CAS_VERT_SRC);
+            frag = compileShader(GL20.GL_FRAGMENT_SHADER, CAS_FRAG_SRC);
+            int prog = GL20.glCreateProgram();
+            GL20.glAttachShader(prog, vert);
+            GL20.glAttachShader(prog, frag);
+            GL20.glLinkProgram(prog);
+            if (GL20.glGetProgrami(prog, GL20.GL_LINK_STATUS) == GL11.GL_FALSE) {
+                String log = GL20.glGetProgramInfoLog(prog);
+                GL20.glDeleteProgram(prog);
+                LOGGER.warn("[USOE] DynamicRes CAS link failed; falling back to GL_LINEAR (F-04): {}", log);
+                return false;
+            }
+            casProgram = prog;
+            casUniformTex = GL20.glGetUniformLocation(prog, "uTex");
+            casUniformTexelSize = GL20.glGetUniformLocation(prog, "uTexelSize");
+            casUniformSharpness = GL20.glGetUniformLocation(prog, "uSharpness");
+            casVao = GL30.glGenVertexArrays();
+            casAvailable = true;
+            LOGGER.info("[USOE] DynamicRes CAS upscaler ready (GLSL 150 core, AMD/NVIDIA/Intel compatible).");
+            return true;
+        } catch (Throwable t) {
+            LOGGER.warn("[USOE] DynamicRes CAS init failed; falling back to GL_LINEAR (F-04): {}", t.getMessage());
+            releaseCas();
+            return false;
+        } finally {
+            if (vert != 0) GL20.glDeleteShader(vert);
+            if (frag != 0) GL20.glDeleteShader(frag);
+        }
+    }
+
+    private static int compileShader(int type, String src) {
+        int id = GL20.glCreateShader(type);
+        GL20.glShaderSource(id, src);
+        GL20.glCompileShader(id);
+        if (GL20.glGetShaderi(id, GL20.GL_COMPILE_STATUS) == GL11.GL_FALSE) {
+            String log = GL20.glGetShaderInfoLog(id);
+            GL20.glDeleteShader(id);
+            throw new IllegalStateException("CAS shader compile error: " + log);
+        }
+        return id;
+    }
+
+    private static void releaseCas() {
+        casAvailable = false;
+        if (casProgram != 0) {
+            try { GL20.glDeleteProgram(casProgram); } catch (Throwable ignored) {}
+            casProgram = 0;
+        }
+        if (casVao != 0) {
+            try { GL30.glDeleteVertexArrays(casVao); } catch (Throwable ignored) {}
+            casVao = 0;
+        }
+        casUniformTex = -1;
+        casUniformTexelSize = -1;
+        casUniformSharpness = -1;
+    }
+
     public static void shutdown() {
         restoreIfSwapped();
         releaseWorldFb();
+        releaseCas();
+        casInitAttempted = false;
     }
 
     private static void releaseWorldFb() {
@@ -315,8 +502,9 @@ public final class DynamicResController {
         String size = (worldFb != null && lastScaledW > 0)
             ? (lastScaledW + "x" + lastScaledH + "->" + lastWinW + "x" + lastWinH)
             : "native";
-        return String.format("mode=%s | scale=%.2f (%d%%, ~%d%% px) | target=%dFPS | res=%s | frames=%d%s",
-            mode, activeScale, pct, pixPct, targetFps, size, upscaledFrames,
+        String filter = (sharpness > 0.005f && (!casInitAttempted || casAvailable)) ? "CAS" : "LINEAR";
+        return String.format("mode=%s | scale=%.2f (%d%%, ~%d%% px) | filter=%s(sharp=%d%%) | target=%dFPS | res=%s | frames=%d%s",
+            mode, activeScale, pct, pixPct, filter, Math.round(sharpness * 100.0f), targetFps, size, upscaledFrames,
             failedGuard ? " | FAILED_GUARD" : "");
     }
 }

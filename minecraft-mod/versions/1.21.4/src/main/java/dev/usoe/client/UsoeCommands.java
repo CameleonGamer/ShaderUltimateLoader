@@ -531,13 +531,21 @@ public final class UsoeCommands {
                             ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes target=" + fps + " FPS (" + DynamicResController.formatStatus() + ")"));
                             return 1;
                         })))
+                .then(ClientCommandManager.literal("sharp")
+                    .then(ClientCommandManager.argument("pct", IntegerArgumentType.integer(0, 100))
+                        .executes(ctx -> {
+                            int pct = IntegerArgumentType.getInteger(ctx, "pct");
+                            DynamicResController.setSharpness(pct / 100.0f);
+                            ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes CAS sharpness=" + pct + "% (" + DynamicResController.formatStatus() + ")"));
+                            return 1;
+                        })))
                 .then(ClientCommandManager.literal("status").executes(ctx -> {
                     ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes: " + DynamicResController.formatStatus()));
                     return 1;
                 }))
                 .executes(ctx -> {
                     ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes: " + DynamicResController.formatStatus()));
-                    ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe res off|quality|balanced|perf|ultra|auto|status | scale <35-100> | target <24-240>"));
+                    ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe res off|quality|balanced|perf|ultra|auto|status | scale <35-100> | sharp <0-100> | target <24-240>"));
                     return 1;
                 }))
             .then(ClientCommandManager.literal("profile")
