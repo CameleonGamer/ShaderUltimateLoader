@@ -615,6 +615,53 @@ public final class UsoeCommands {
                     ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe glsl off|safe|perf|status | loops <30-100>  (puis F3+R pour recompiler)"));
                     return 1;
                 }))
+            .then(ClientCommandManager.literal("preset")
+                .then(ClientCommandManager.literal("strict").executes(ctx -> {
+                    boolean needReload = UsoePresetManager.applyPreset(UsoePresetManager.Preset.STRICT);
+                    ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r Preset = §aSTRICT (0 ULP par défaut)§r" + (needReload ? " — appuyez sur §fF3+R§r pour recompiler." : ".")));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("balanced").executes(ctx -> {
+                    boolean needReload = UsoePresetManager.applyPreset(UsoePresetManager.Preset.BALANCED);
+                    ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r Preset = §eBALANCED§r (100% net, cache/shadow/lod/glsl=70%)" + (needReload ? " — appuyez sur §fF3+R§r pour recompiler." : ".")));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("lowend").executes(ctx -> {
+                    boolean needReload = UsoePresetManager.applyPreset(UsoePresetManager.Preset.LOWEND);
+                    ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r Preset = §eLOWEND§r (optimisé iGPU Vega 8 / Intel UHD, 100% net, glsl=50%, lod=HIGH, cache=PERF)" + (needReload ? " — appuyez sur §fF3+R§r pour recompiler." : ".")));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("turbo").executes(ctx -> {
+                    boolean needReload = UsoePresetManager.applyPreset(UsoePresetManager.Preset.TURBO);
+                    ctx.getSource().sendFeedback(Text.literal("§c[USOE]§r Preset = §cTURBO§r (FPS max : cache=3, shadow=cached, glsl=40%, res=75% CAS)" + (needReload ? " — appuyez sur §fF3+R§r pour recompiler." : ".")));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("save").executes(ctx -> {
+                    try {
+                        Path p = UsoePresetManager.saveCurrentProfile();
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r Profil sauvegardé : §f" + p.getFileName()));
+                    } catch (Throwable t) {
+                        ctx.getSource().sendFeedback(Text.literal("§c[USOE]§r Erreur sauvegarde profil : " + t.getMessage()));
+                    }
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("load").executes(ctx -> {
+                    if (UsoePresetManager.loadActiveProfile()) {
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r Profil rechargé depuis §f" + UsoePresetManager.getActiveProfilePath().getFileName() + "§r (appuyez sur §fF3+R§r si glsl a changé)."));
+                    } else {
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r Aucun profil sauvegardé pour ce (GPU, shaderpack)."));
+                    }
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("clear").executes(ctx -> {
+                    boolean del = UsoePresetManager.deleteActiveProfile();
+                    ctx.getSource().sendFeedback(Text.literal(del ? "§b[USOE]§r Profil supprimé." : "§e[USOE]§r Aucun profil à supprimer."));
+                    return 1;
+                }))
+                .executes(ctx -> {
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r Presets: /usoe preset strict|balanced|lowend|turbo | save|load|clear"));
+                    return 1;
+                }))
             .then(ClientCommandManager.literal("profile")
                 .executes(ctx -> {
                     FabricClientCommandSource src = ctx.getSource();
