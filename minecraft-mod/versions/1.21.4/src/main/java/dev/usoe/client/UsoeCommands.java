@@ -68,7 +68,8 @@ public final class UsoeCommands {
                     src.sendFeedback(Text.literal("§b[USOE]§r pack=" + UsoeClientMod.getLastAnalyzedPack()
                         + " | compositeCache=" + CompositePassCache.isEnabled()
                         + " | shadowCache=" + ShadowPassCache.isEnabled() + "(" + ShadowPassCache.getMode() + ")"
-                        + " | lod=" + ShaderLodController.getMode() + "(" + ShaderLodController.getActiveTier() + ")"));
+                        + " | lod=" + ShaderLodController.getMode() + "(" + ShaderLodController.getActiveTier() + ")"
+                        + " | res=" + DynamicResController.getMode() + "(" + Math.round(DynamicResController.getActiveScale() * 100.0f) + "%)"));
                     return 1;
                 }))
             .then(ClientCommandManager.literal("passes")
@@ -448,6 +449,62 @@ public final class UsoeCommands {
                 .executes(ctx -> {
                     ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r LOD: " + ShaderLodController.formatStatus()));
                     ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe lod off|low|medium|high|auto|status | target <24-240> | shadowchunks <0-32> | entitydist <0-128> | cutout|translucent|blockentities on|off"));
+                    return 1;
+                }))
+            .then(ClientCommandManager.literal("res")
+                .then(ClientCommandManager.literal("off").executes(ctx -> {
+                    DynamicResController.setMode(DynamicResController.Mode.OFF);
+                    ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r DynamicRes = §aOFF§r (résolution native 100%, 0 ULP)."));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("quality").executes(ctx -> {
+                    DynamicResController.setMode(DynamicResController.Mode.QUALITY);
+                    ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r DynamicRes = §eQUALITY§r (" + DynamicResController.formatStatus() + ")"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("balanced").executes(ctx -> {
+                    DynamicResController.setMode(DynamicResController.Mode.BALANCED);
+                    ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r DynamicRes = §eBALANCED§r (" + DynamicResController.formatStatus() + ")"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("perf").executes(ctx -> {
+                    DynamicResController.setMode(DynamicResController.Mode.PERF);
+                    ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r DynamicRes = §ePERF§r (" + DynamicResController.formatStatus() + ")"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("ultra").executes(ctx -> {
+                    DynamicResController.setMode(DynamicResController.Mode.ULTRA);
+                    ctx.getSource().sendFeedback(Text.literal("§c[USOE]§r DynamicRes = §cULTRA§r (" + DynamicResController.formatStatus() + ")"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("auto").executes(ctx -> {
+                    DynamicResController.setMode(DynamicResController.Mode.AUTO);
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes = §bAUTO§r (" + DynamicResController.formatStatus() + ")"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("scale")
+                    .then(ClientCommandManager.argument("pct", IntegerArgumentType.integer(35, 100))
+                        .executes(ctx -> {
+                            int pct = IntegerArgumentType.getInteger(ctx, "pct");
+                            DynamicResController.setManualScale(pct / 100.0f);
+                            ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes = " + DynamicResController.formatStatus()));
+                            return 1;
+                        })))
+                .then(ClientCommandManager.literal("target")
+                    .then(ClientCommandManager.argument("fps", IntegerArgumentType.integer(24, 240))
+                        .executes(ctx -> {
+                            int fps = IntegerArgumentType.getInteger(ctx, "fps");
+                            DynamicResController.setTargetFps(fps);
+                            ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes target=" + fps + " FPS (" + DynamicResController.formatStatus() + ")"));
+                            return 1;
+                        })))
+                .then(ClientCommandManager.literal("status").executes(ctx -> {
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes: " + DynamicResController.formatStatus()));
+                    return 1;
+                }))
+                .executes(ctx -> {
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r DynamicRes: " + DynamicResController.formatStatus()));
+                    ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe res off|quality|balanced|perf|ultra|auto|status | scale <35-100> | target <24-240>"));
                     return 1;
                 }))
             .then(ClientCommandManager.literal("profile")

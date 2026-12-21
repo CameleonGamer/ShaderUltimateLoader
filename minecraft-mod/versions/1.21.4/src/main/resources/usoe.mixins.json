@@ -11,7 +11,8 @@
     "ShadowCompositeCacheMixin",
     "ShadowRendererCacheMixin",
     "IrisPipelineShadowCacheMixin",
-    "IrisRenderSystemImageGuardMixin"
+    "IrisRenderSystemImageGuardMixin",
+    "MinecraftClientAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

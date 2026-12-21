@@ -88,6 +88,7 @@ public final class UsoeClientMod implements ClientModInitializer {
             }
             if (nativeInitialized) {
                 ShaderLodController.onClientTick();
+                DynamicResController.onClientTick();
             }
         });
 
@@ -101,6 +102,7 @@ public final class UsoeClientMod implements ClientModInitializer {
         });
 
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            DynamicResController.shutdown();
             ShadowPassCache.shutdown();
             CompositePassCache.reset();
             IrisPassProfiler.shutdown();
