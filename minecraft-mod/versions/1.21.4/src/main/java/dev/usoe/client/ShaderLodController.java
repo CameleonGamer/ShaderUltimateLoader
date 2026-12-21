@@ -1,6 +1,9 @@
 package dev.usoe.client;
 
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.render.Camera;
 import net.minecraft.entity.Entity;
+import org.joml.Vector3f;
 
 /**
  * Runtime distance-based Shader LOD controller (F-01, F-07).
@@ -61,7 +64,11 @@ public final class ShaderLodController {
     // Auto-adapt state (hysteresis)
     private static int tickCounter = 0;
     private static long culledEntities = 0L;
+    private static long culledBehindEntities = 0L;
     private static long culledLayers = 0L;
+    private static boolean cullBehindCamera = true;
+    private static final float BEHIND_SAFE_RADIUS_SQ = 12.0f * 12.0f;
+    private static final float BEHIND_DOT_THRESHOLD = -0.25f;
 
     private ShaderLodController() {}
 
@@ -96,6 +103,14 @@ public final class ShaderLodController {
 
     public static void setTargetFps(int fps) {
         targetFps = Math.max(24, Math.min(240, fps));
+    }
+
+    public static void setCullBehindCamera(boolean enabled) {
+        cullBehindCamera = enabled;
+    }
+
+    public static boolean isCullBehindCameraEnabled() {
+        return cullBehindCamera;
     }
 
     public static void setOverrideShadowChunks(int chunks) {
@@ -184,6 +199,24 @@ public final class ShaderLodController {
             culledEntities++;
             return true;
         }
+        // Visibility culling: skip shadow-map rendering for entities well behind the camera
+        // (keeping a 12m safety bubble so shadows cast into view from just behind never pop).
+        if (cullBehindCamera && distSq > BEHIND_SAFE_RADIUS_SQ) {
+            MinecraftClient mc = MinecraftClient.getInstance();
+            if (mc != null && mc.gameRenderer != null) {
+                Camera cam = mc.gameRenderer.getCamera();
+                if (cam != null) {
+                    Vector3f fwd = cam.getHorizontalPlane();
+                    double invLen = 1.0 / Math.sqrt(distSq);
+                    double dot = (dx * fwd.x() + dy * fwd.y() + dz * fwd.z()) * invLen;
+                    if (dot < BEHIND_DOT_THRESHOLD) {
+                        culledBehindEntities++;
+                        culledEntities++;
+                        return true;
+                    }
+                }
+            }
+        }
         return false;
     }
 
@@ -228,14 +261,15 @@ public final class ShaderLodController {
         int chunks = getEffectiveShadowChunks();
         int entDist = getEffectiveEntityDist();
         return String.format(
-            "mode=%s | tier=%s | target=%dFPS | shadowChunks=%s | entityDist=%s | cutout=%s | trans=%s | blockEnt=%s | culledEnt=%d culledLayers=%d",
+            "mode=%s | tier=%s | target=%dFPS | shadowChunks=%s | entityDist=%s | cutout=%s | trans=%s | blockEnt=%s | behindCull=%s | culledEnt=%d (behind=%d) culledLayers=%d",
             mode, activeTier, targetFps,
             chunks > 0 ? (chunks + "ch") : "pack",
             entDist > 0 ? (entDist + "m") : "pack",
             isCutoutShadowsEnabled() ? "ON" : "OFF",
             isTranslucentShadowsEnabled() ? "ON" : "OFF",
             isBlockEntityShadowsEnabled() ? "ON" : "OFF",
-            culledEntities, culledLayers
+            cullBehindCamera ? "ON" : "OFF",
+            culledEntities, culledBehindEntities, culledLayers
         );
     }
 }

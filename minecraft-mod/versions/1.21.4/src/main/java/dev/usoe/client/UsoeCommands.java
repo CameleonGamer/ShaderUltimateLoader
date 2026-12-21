@@ -442,6 +442,17 @@ public final class UsoeCommands {
                         ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShaderLOD blockEntity shadows = OFF"));
                         return 1;
                     })))
+                .then(ClientCommandManager.literal("behind")
+                    .then(ClientCommandManager.literal("on").executes(ctx -> {
+                        ShaderLodController.setCullBehindCamera(true);
+                        ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ShaderLOD behind-camera entity shadow culling = ON (bulle de sécurité 12m)."));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        ShaderLodController.setCullBehindCamera(false);
+                        ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShaderLOD behind-camera entity shadow culling = OFF"));
+                        return 1;
+                    })))
                 .then(ClientCommandManager.literal("status").executes(ctx -> {
                     ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r LOD: " + ShaderLodController.formatStatus()));
                     return 1;
