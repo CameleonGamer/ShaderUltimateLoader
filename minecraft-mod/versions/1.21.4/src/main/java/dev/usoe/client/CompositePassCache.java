@@ -350,8 +350,8 @@ public final class CompositePassCache {
                         TEX_META_CACHE.put(tid, meta);
                     }
                     if (meta[0] != w || meta[1] != h) {
-                        // Invalidate stale entry on resize and skip conservatively (F-04)
-                        TEX_META_CACHE.remove(tid);
+                        // Resolution changed or texture ID was reused -> invalidate stale cache cleanly (F-04)
+                        TEX_META_CACHE.clear();
                         renderer.renderQuad();
                         return;
                     }

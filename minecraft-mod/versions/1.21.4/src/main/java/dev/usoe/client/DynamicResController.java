@@ -273,6 +273,7 @@ public final class DynamicResController {
                 worldFb.resize(scaledW, scaledH);
                 worldFb.setTexFilter(GL11.GL_LINEAR);
                 worldFb.clear();
+                CompositePassCache.reset();
                 LOGGER.info("[USOE] DynamicRes resized worldFb {}x{} (native {}x{}, scale={})",
                     scaledW, scaledH, winW, winH, String.format("%.2f", activeScale));
             }
@@ -554,6 +555,7 @@ public final class DynamicResController {
         }
         lastScaledW = 0;
         lastScaledH = 0;
+        CompositePassCache.reset();
     }
 
     public static String formatStatus() {
