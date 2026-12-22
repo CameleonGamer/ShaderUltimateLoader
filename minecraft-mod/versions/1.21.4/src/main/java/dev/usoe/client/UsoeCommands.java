@@ -685,6 +685,30 @@ public final class UsoeCommands {
                     ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r Presets: /usoe preset strict|balanced|lowend|turbo | save|load|clear"));
                     return 1;
                 }))
+            .then(ClientCommandManager.literal("bincache")
+                .then(ClientCommandManager.literal("on").executes(ctx -> {
+                    GlProgramBinaryCache.setEnabled(true);
+                    ctx.getSource().sendFeedback(Text.literal("§a[USOE]§r ProgramBinaryCache = ON (" + GlProgramBinaryCache.formatStatus() + ")"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("off").executes(ctx -> {
+                    GlProgramBinaryCache.setEnabled(false);
+                    ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ProgramBinaryCache = OFF"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("clear").executes(ctx -> {
+                    GlProgramBinaryCache.clearDiskCache();
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r Cache binaire GPU (.usoe/shader_cache/) vidé."));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("status").executes(ctx -> {
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r BinaryCache: " + GlProgramBinaryCache.formatStatus()));
+                    return 1;
+                }))
+                .executes(ctx -> {
+                    ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r BinaryCache: " + GlProgramBinaryCache.formatStatus() + " (usage: /usoe bincache on|off|clear|status)"));
+                    return 1;
+                }))
             .then(ClientCommandManager.literal("profile")
                 .executes(ctx -> {
                     FabricClientCommandSource src = ctx.getSource();

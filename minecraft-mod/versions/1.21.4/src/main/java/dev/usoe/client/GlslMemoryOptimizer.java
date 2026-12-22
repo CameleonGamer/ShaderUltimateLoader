@@ -45,6 +45,8 @@ public final class GlslMemoryOptimizer {
     private static final Pattern POW_4 = Pattern.compile("\\bpow\\s*\\(\\s*(" + ATOM + ")\\s*,\\s*4(?:\\.0+)?f?\\s*\\)");
     private static final Pattern POW_HALF = Pattern.compile("\\bpow\\s*\\(\\s*(" + ATOM + ")\\s*,\\s*0?\\.50*f?\\s*\\)");
     private static final Pattern INV_SQRT = Pattern.compile("\\b1(?:\\.0+)?f?\\s*/\\s*sqrt\\s*\\(\\s*(" + ATOM + ")\\s*\\)");
+    private static final Pattern EXP2_LOG2 = Pattern.compile("\\bexp2\\s*\\(\\s*log2\\s*\\(\\s*(" + ATOM + ")\\s*\\)\\s*\\)");
+    private static final Pattern SQRT_SQR = Pattern.compile("\\bsqrt\\s*\\(\\s*(" + ATOM + ")\\s*\\*\\s*\\1\\s*\\)");
 
     // Shared heavy quality keywords (case-insensitive) for const int & #define capping
     private static final String QUALITY_KEYWORDS =
@@ -221,6 +223,28 @@ public final class GlslMemoryOptimizer {
             do {
                 String a = m.group(1);
                 m.appendReplacement(sb, Matcher.quoteReplacement("inversesqrt(" + a + ")"));
+                localSqrt++;
+            } while (m.find());
+            m.appendTail(sb);
+            out = sb.toString();
+        }
+
+        m = EXP2_LOG2.matcher(out);
+        if (m.find()) {
+            StringBuffer sb = new StringBuffer();
+            do {
+                m.appendReplacement(sb, Matcher.quoteReplacement("(" + m.group(1) + ")"));
+                localPow++;
+            } while (m.find());
+            m.appendTail(sb);
+            out = sb.toString();
+        }
+
+        m = SQRT_SQR.matcher(out);
+        if (m.find()) {
+            StringBuffer sb = new StringBuffer();
+            do {
+                m.appendReplacement(sb, Matcher.quoteReplacement("abs(" + m.group(1) + ")"));
                 localSqrt++;
             } while (m.find());
             m.appendTail(sb);

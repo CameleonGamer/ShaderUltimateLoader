@@ -16,7 +16,8 @@
     "WindowAccessor",
     "WorldRendererViewportMixin",
     "GlStateManagerViewportMixin",
-    "GlShaderOptimizeMixin"
+    "GlShaderOptimizeMixin",
+    "ProgramCreatorCacheMixin"
   ],
   "injectors": {
     "defaultRequire": 1
