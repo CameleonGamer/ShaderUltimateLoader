@@ -14,10 +14,14 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.api.v0.IrisApi;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
+import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +58,7 @@ public final class UsoeClientMod implements ClientModInitializer {
     private static String gpuRendererName = "unknown";
     private static String envFingerprintShort = "none";
     private static final GlTimerProbe TIMER_PROBE = new GlTimerProbe();
+    private static KeyBinding openUiKey;
 
     @Override
     public void onInitializeClient() {
@@ -64,6 +69,13 @@ public final class UsoeClientMod implements ClientModInitializer {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
             UsoeCommands.register(dispatcher)
         );
+
+        openUiKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+            "key.usoe.open_ui",
+            InputUtil.Type.KEYSYM,
+            GLFW.GLFW_KEY_U,
+            "category.usoe"
+        ));
 
         LOGGER.info("[USOE] Initializing client mod (strict bit-exact mode = {}, sandboxB consent = {})",
             config.strictBitExactMode(), config.sandboxBConsentGranted());
@@ -89,6 +101,11 @@ public final class UsoeClientMod implements ClientModInitializer {
             if (nativeInitialized) {
                 ShaderLodController.onClientTick();
                 DynamicResController.onClientTick();
+            }
+            while (openUiKey != null && openUiKey.wasPressed()) {
+                if (client.currentScreen == null) {
+                    client.setScreen(new UsoeConfigScreen(null));
+                }
             }
         });
 

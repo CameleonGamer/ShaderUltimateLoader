@@ -615,6 +615,21 @@ public final class UsoeCommands {
                     ctx.getSource().sendFeedback(Text.literal("  Usage: /usoe glsl off|safe|perf|status | loops <30-100>  (puis F3+R pour recompiler)"));
                     return 1;
                 }))
+            .then(ClientCommandManager.literal("ui").executes(ctx -> {
+                MinecraftClient mc = MinecraftClient.getInstance();
+                mc.execute(() -> mc.setScreen(new UsoeConfigScreen(mc.currentScreen)));
+                return 1;
+            }))
+            .then(ClientCommandManager.literal("gui").executes(ctx -> {
+                MinecraftClient mc = MinecraftClient.getInstance();
+                mc.execute(() -> mc.setScreen(new UsoeConfigScreen(mc.currentScreen)));
+                return 1;
+            }))
+            .then(ClientCommandManager.literal("menu").executes(ctx -> {
+                MinecraftClient mc = MinecraftClient.getInstance();
+                mc.execute(() -> mc.setScreen(new UsoeConfigScreen(mc.currentScreen)));
+                return 1;
+            }))
             .then(ClientCommandManager.literal("preset")
                 .then(ClientCommandManager.literal("strict").executes(ctx -> {
                     boolean needReload = UsoePresetManager.applyPreset(UsoePresetManager.Preset.STRICT);
