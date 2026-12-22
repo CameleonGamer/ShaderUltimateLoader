@@ -183,10 +183,15 @@ public final class CompositePassCache {
         }
 
         void destroyBackups() {
-            if (perfShaderQ0 != 0) { GL15.glDeleteQueries(perfShaderQ0); perfShaderQ0 = 0; }
-            if (perfShaderQ1 != 0) { GL15.glDeleteQueries(perfShaderQ1); perfShaderQ1 = 0; }
-            if (perfBlitQ0 != 0) { GL15.glDeleteQueries(perfBlitQ0); perfBlitQ0 = 0; }
-            if (perfBlitQ1 != 0) { GL15.glDeleteQueries(perfBlitQ1); perfBlitQ1 = 0; }
+            // Only delete timestamp queries that are no longer pending on the GPU to prevent driver aborts (e.g. nvoglv64.dll 0xc0000409).
+            if (!perfShaderPending) {
+                if (perfShaderQ0 != 0) { GL15.glDeleteQueries(perfShaderQ0); perfShaderQ0 = 0; }
+                if (perfShaderQ1 != 0) { GL15.glDeleteQueries(perfShaderQ1); perfShaderQ1 = 0; }
+            }
+            if (!perfBlitPending) {
+                if (perfBlitQ0 != 0) { GL15.glDeleteQueries(perfBlitQ0); perfBlitQ0 = 0; }
+                if (perfBlitQ1 != 0) { GL15.glDeleteQueries(perfBlitQ1); perfBlitQ1 = 0; }
+            }
             perfShaderPending = false;
             perfBlitPending = false;
             perfShaderDone = false;

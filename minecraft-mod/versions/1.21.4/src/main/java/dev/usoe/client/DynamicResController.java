@@ -61,8 +61,9 @@ public final class DynamicResController {
     private static final int AUTO_INTERVAL_TICKS = 40;
     private static final float[] AUTO_STEPS = { 1.00f, 0.85f, 0.75f, 0.67f, 0.58f, 0.50f };
 
-    // Persistent scaled world framebuffer
+    // Persistent scaled world framebuffer (deferred delete avoids nvoglv64.dll use-after-free when toggling OFF)
     private static SimpleFramebuffer worldFb = null;
+    private static int releaseCountdown = 0;
     private static Framebuffer savedMainFb = null;
     private static int savedWindowFbW = -1;
     private static int savedWindowFbH = -1;
@@ -161,7 +162,9 @@ public final class DynamicResController {
         activeScale = newMode.defaultScale;
         tickCounter = 0;
         if (newMode == Mode.OFF) {
-            releaseWorldFb();
+            scheduleReleaseWorldFb();
+        } else {
+            releaseCountdown = 0;
         }
     }
 
@@ -172,8 +175,9 @@ public final class DynamicResController {
         activeScale = clamped;
         if (clamped >= 0.995f) {
             mode = Mode.OFF;
-            releaseWorldFb();
+            scheduleReleaseWorldFb();
         } else {
+            releaseCountdown = 0;
             mode = Mode.PERF;
         }
     }
@@ -238,6 +242,13 @@ public final class DynamicResController {
         swappedThisFrame = false;
         savedMainFb = null;
         if (!isActive()) {
+            // Defer worldFb deletion by several frames so Iris rebinds mainFb and the GPU driver finishes in-flight draws.
+            if (worldFb != null && releaseCountdown > 0) {
+                releaseCountdown--;
+                if (releaseCountdown == 0) {
+                    releaseWorldFb();
+                }
+            }
             return;
         }
         try {
@@ -544,7 +555,15 @@ public final class DynamicResController {
         casInitAttempted = false;
     }
 
+    private static void scheduleReleaseWorldFb() {
+        if (worldFb != null) {
+            releaseCountdown = 6; // wait 6 frames after Iris returns to mainFb before deleting textures/FBO
+            CompositePassCache.reset();
+        }
+    }
+
     private static void releaseWorldFb() {
+        releaseCountdown = 0;
         if (worldFb != null) {
             try {
                 worldFb.delete();
