@@ -127,6 +127,10 @@ public final class CompositePassCache {
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
             GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, fmt, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
             readFbo = GL30.glGenFramebuffers();
+            int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, readFbo);
+            GL30.glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, texId, 0);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
         }
 
         void destroy() {
@@ -154,6 +158,16 @@ public final class CompositePassCache {
         double measuredShaderMs = 0.0;
         double measuredBlitMs = 0.0;
         double measuredSpeedup = 0.0;
+        // Non-blocking PERF dual-gate (prevents swapping fast shaders for slower VRAM blits on iGPUs)
+        boolean perfGateBypassed = false;
+        int perfShaderQ0 = 0, perfShaderQ1 = 0;
+        int perfBlitQ0 = 0, perfBlitQ1 = 0;
+        boolean perfShaderPending = false;
+        boolean perfBlitPending = false;
+        double perfShaderMs = 0.0;
+        double perfBlitMs = 0.0;
+        boolean perfShaderDone = false;
+        boolean perfBlitDone = false;
 
         PassEntry(String name) {
             this.name = name;
@@ -169,6 +183,12 @@ public final class CompositePassCache {
         }
 
         void destroyBackups() {
+            if (perfShaderQ0 != 0) { GL15.glDeleteQueries(perfShaderQ0); perfShaderQ0 = 0; }
+            if (perfShaderQ1 != 0) { GL15.glDeleteQueries(perfShaderQ1); perfShaderQ1 = 0; }
+            if (perfBlitQ0 != 0) { GL15.glDeleteQueries(perfBlitQ0); perfBlitQ0 = 0; }
+            if (perfBlitQ1 != 0) { GL15.glDeleteQueries(perfBlitQ1); perfBlitQ1 = 0; }
+            perfShaderPending = false;
+            perfBlitPending = false;
             for (BackupTarget b : backups) {
                 if (b != null) b.destroy();
             }
@@ -177,6 +197,14 @@ public final class CompositePassCache {
     }
 
     private static final Map<String, PassEntry> ENTRIES = new HashMap<>();
+    // Cached texture metadata (texId -> [width, height, internalFormat]) to avoid synchronous glGetTexLevelParameteri every pass
+    private static final Map<Integer, int[]> TEX_META_CACHE = new HashMap<>();
+    // Reusable hot-path buffers (zero per-pass GC allocations)
+    private static final IntBuffer VP_BUF = BufferUtils.createIntBuffer(4);
+    private static final IntBuffer RESTORE_DRAW_BUFS = BufferUtils.createIntBuffer(MAX_ATTACHMENTS);
+    private static final int[] TEX_IDS_BUF = new int[MAX_ATTACHMENTS];
+    private static final int[] TEX_FMTS_BUF = new int[MAX_ATTACHMENTS];
+    private static final int[] DRAW_BUFS_BUF = new int[MAX_ATTACHMENTS];
     private static boolean enabled = false;
     private static Mode mode = Mode.STRICT;
     private static int perfInterval = 2; // 2 = alternating every other frame (staggered)
@@ -240,6 +268,7 @@ public final class CompositePassCache {
             entry.destroyBackups();
         }
         ENTRIES.clear();
+        TEX_META_CACHE.clear();
         totalHits = 0L;
         totalMisses = 0L;
         perfHits = 0L;
@@ -285,18 +314,18 @@ public final class CompositePassCache {
             renderer.renderQuad();
             return;
         }
-        IntBuffer vp = BufferUtils.createIntBuffer(4);
-        GL11.glGetIntegerv(GL11.GL_VIEWPORT, vp);
-        int w = vp.get(2);
-        int h = vp.get(3);
+        VP_BUF.clear();
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, VP_BUF);
+        int w = VP_BUF.get(2);
+        int h = VP_BUF.get(3);
         if (w <= 0 || h <= 0 || (long) w * h > MAX_VERIFY_PIXELS) {
             renderer.renderQuad();
             return;
         }
 
-        int[] texIds = new int[MAX_ATTACHMENTS];
-        int[] texFmts = new int[MAX_ATTACHMENTS];
-        int[] drawBufs = new int[MAX_ATTACHMENTS];
+        int[] texIds = TEX_IDS_BUF;
+        int[] texFmts = TEX_FMTS_BUF;
+        int[] drawBufs = DRAW_BUFS_BUF;
         int count = 0;
         for (int i = 0; i < MAX_ATTACHMENTS; i++) {
             int att = GL30.GL_COLOR_ATTACHMENT0 + i;
@@ -304,19 +333,25 @@ public final class CompositePassCache {
             if (objType == GL11.GL_TEXTURE) {
                 int tid = GL30.glGetFramebufferAttachmentParameteri(GL30.GL_DRAW_FRAMEBUFFER, att, GL30.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
                 if (tid != 0) {
-                    int prevTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, tid);
-                    int tw = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
-                    int th = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
-                    int fmt = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT);
-                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex);
-                    if (tw != w || th != h) {
-                        // Scaled or mismatched attachment size -> skip conservatively (F-04)
+                    int[] meta = TEX_META_CACHE.get(tid);
+                    if (meta == null) {
+                        int prevTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                        GL11.glBindTexture(GL11.GL_TEXTURE_2D, tid);
+                        int tw = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
+                        int th = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
+                        int fmt = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT);
+                        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex);
+                        meta = new int[] { tw, th, fmt };
+                        TEX_META_CACHE.put(tid, meta);
+                    }
+                    if (meta[0] != w || meta[1] != h) {
+                        // Invalidate stale entry on resize and skip conservatively (F-04)
+                        TEX_META_CACHE.remove(tid);
                         renderer.renderQuad();
                         return;
                     }
                     texIds[count] = tid;
-                    texFmts[count] = fmt;
+                    texFmts[count] = meta[2];
                     drawBufs[count] = att;
                     count++;
                 }
@@ -334,7 +369,15 @@ public final class CompositePassCache {
         }
 
         // Opt-in PERF mode (NOT 0 ULP): staggered alternating-frame reuse for heavy composite/deferred passes
+        // Includes non-blocking GL_TIMESTAMP dual-gate so fast passes are NEVER replaced by slower VRAM blits.
         if (mode == Mode.PERF && perfInterval > 1) {
+            if (entry.perfGateBypassed) {
+                renderer.renderQuad();
+                return;
+            }
+            // Poll any completed non-blocking dual-gate timestamp queries
+            pollPerfDualGate(entry, passName);
+
             String lower = passName.toLowerCase();
             boolean isFinal = lower.equals("final") || lower.endsWith("_final");
             boolean isDeferred = lower.contains("deferred");
@@ -362,13 +405,31 @@ public final class CompositePassCache {
                 || fastMove
                 || ((perfFrameCounter % perfInterval) == phase);
             if (!isRefreshFrame) {
-                blitAllBackupsToDrawFbo(drawFbo, entry, drawBufs, count, w, h);
+                if (!entry.perfBlitDone && !entry.perfBlitPending && entry.perfShaderDone) {
+                    entry.perfBlitQ0 = GL15.glGenQueries();
+                    entry.perfBlitQ1 = GL15.glGenQueries();
+                    GL33.glQueryCounter(entry.perfBlitQ0, GL33.GL_TIMESTAMP);
+                    blitAllBackupsToDrawFbo(drawFbo, entry, drawBufs, count, w, h);
+                    GL33.glQueryCounter(entry.perfBlitQ1, GL33.GL_TIMESTAMP);
+                    entry.perfBlitPending = true;
+                } else {
+                    blitAllBackupsToDrawFbo(drawFbo, entry, drawBufs, count, w, h);
+                }
                 entry.hits++;
                 perfHits++;
                 totalHits++;
                 return;
             }
-            renderer.renderQuad();
+            if (!entry.perfShaderDone && !entry.perfShaderPending) {
+                entry.perfShaderQ0 = GL15.glGenQueries();
+                entry.perfShaderQ1 = GL15.glGenQueries();
+                GL33.glQueryCounter(entry.perfShaderQ0, GL33.GL_TIMESTAMP);
+                renderer.renderQuad();
+                GL33.glQueryCounter(entry.perfShaderQ1, GL33.GL_TIMESTAMP);
+                entry.perfShaderPending = true;
+            } else {
+                renderer.renderQuad();
+            }
             snapshotDrawFboToBackups(drawFbo, entry, texFmts, drawBufs, count, w, h);
             entry.lastKey = key;
             entry.misses++;
@@ -445,12 +506,58 @@ public final class CompositePassCache {
         }
     }
 
+    private static void pollPerfDualGate(PassEntry entry, String passName) {
+        if (entry.perfShaderPending && GL15.glGetQueryObjecti(entry.perfShaderQ1, GL15.GL_QUERY_RESULT_AVAILABLE) == GL11.GL_TRUE) {
+            long ns0 = GL33.glGetQueryObjectui64(entry.perfShaderQ0, GL15.GL_QUERY_RESULT);
+            long ns1 = GL33.glGetQueryObjectui64(entry.perfShaderQ1, GL15.GL_QUERY_RESULT);
+            GL15.glDeleteQueries(entry.perfShaderQ0);
+            GL15.glDeleteQueries(entry.perfShaderQ1);
+            entry.perfShaderQ0 = 0;
+            entry.perfShaderQ1 = 0;
+            entry.perfShaderPending = false;
+            if (ns1 >= ns0) {
+                entry.perfShaderMs = (ns1 - ns0) / 1_000_000.0;
+                entry.measuredShaderMs = entry.perfShaderMs;
+                entry.perfShaderDone = true;
+            }
+        }
+        if (entry.perfBlitPending && GL15.glGetQueryObjecti(entry.perfBlitQ1, GL15.GL_QUERY_RESULT_AVAILABLE) == GL11.GL_TRUE) {
+            long ns0 = GL33.glGetQueryObjectui64(entry.perfBlitQ0, GL15.GL_QUERY_RESULT);
+            long ns1 = GL33.glGetQueryObjectui64(entry.perfBlitQ1, GL15.GL_QUERY_RESULT);
+            GL15.glDeleteQueries(entry.perfBlitQ0);
+            GL15.glDeleteQueries(entry.perfBlitQ1);
+            entry.perfBlitQ0 = 0;
+            entry.perfBlitQ1 = 0;
+            entry.perfBlitPending = false;
+            if (ns1 >= ns0) {
+                entry.perfBlitMs = (ns1 - ns0) / 1_000_000.0;
+                entry.measuredBlitMs = entry.perfBlitMs;
+                entry.perfBlitDone = true;
+            }
+        }
+        if (entry.perfShaderDone && entry.perfBlitDone && !entry.perfGateBypassed) {
+            // In PERF mode we pay 1 snapshot + 1 blit per refresh cycle -> require shader > blit * 1.15 to win on iGPUs
+            double speedup = entry.perfBlitMs > 0.0001 ? entry.perfShaderMs / entry.perfBlitMs : 0.0;
+            entry.measuredSpeedup = speedup;
+            if (entry.perfBlitMs > 0.0001 && entry.perfShaderMs < entry.perfBlitMs * 1.15) {
+                entry.perfGateBypassed = true;
+                entry.blacklistReason = String.format("PERF dual-gate skipped: shader=%.3fms < blit=%.3fms*1.15 (%.2fx)",
+                    entry.perfShaderMs, entry.perfBlitMs, speedup);
+                entry.destroyBackups();
+                UsoeClientMod.LOGGER.info("[USOE] Cache PERF bypassed fast pass '{}' (shader={}ms blit={}ms speedup={}x < 1.15x)",
+                    passName,
+                    String.format("%.3f", entry.perfShaderMs),
+                    String.format("%.3f", entry.perfBlitMs),
+                    String.format("%.2f", speedup));
+            }
+        }
+    }
+
     private static double timeQuadExecutionMs(FullScreenQuadRenderer renderer) {
-        // Use GL_TIMESTAMP (never conflicts with outer GL_TIME_ELAPSED in GlTimerProbe!).
+        // Non-stalling GL_TIMESTAMP pair (removed glFinish() which froze the pipeline on iGPUs).
         int t0 = GL15.glGenQueries();
         int t1 = GL15.glGenQueries();
         try {
-            GL11.glFinish();
             GL33.glQueryCounter(t0, GL33.GL_TIMESTAMP);
             renderer.renderQuad();
             GL33.glQueryCounter(t1, GL33.GL_TIMESTAMP);
@@ -469,7 +576,6 @@ public final class CompositePassCache {
         int t0 = GL15.glGenQueries();
         int t1 = GL15.glGenQueries();
         try {
-            GL11.glFinish();
             GL33.glQueryCounter(t0, GL33.GL_TIMESTAMP);
             blitAllBackupsToDrawFbo(drawFbo, entry, drawBufs, count, w, h);
             GL33.glQueryCounter(t1, GL33.GL_TIMESTAMP);
@@ -500,7 +606,6 @@ public final class CompositePassCache {
                 GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, drawFbo);
                 GL11.glReadBuffer(drawBufs[i]);
                 GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, b.readFbo);
-                GL30.glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, b.texId, 0);
                 GL11.glDrawBuffer(GL30.GL_COLOR_ATTACHMENT0);
                 GL30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
             }
@@ -531,11 +636,11 @@ public final class CompositePassCache {
                 GL30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
             }
         } finally {
-            // Restore all draw buffers for the pass
-            IntBuffer restore = BufferUtils.createIntBuffer(count);
-            restore.put(drawBufs, 0, count).flip();
+            // Restore all draw buffers for the pass (zero per-hit allocation)
+            RESTORE_DRAW_BUFS.clear();
+            RESTORE_DRAW_BUFS.put(drawBufs, 0, count).flip();
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, drawFbo);
-            GL20DrawBuffersCompat.set(restore);
+            GL20DrawBuffersCompat.set(RESTORE_DRAW_BUFS);
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
             GL11.glReadBuffer(prevReadBuf);
@@ -617,7 +722,7 @@ public final class CompositePassCache {
         long proven = ENTRIES.values().stream()
             .filter(e -> e.verificationsPassed > 0 && e.state != PassState.BLACKLISTED && e.state != PassState.PERF_REJECTED)
             .count();
-        long perfRejected = ENTRIES.values().stream().filter(e -> e.state == PassState.PERF_REJECTED).count();
+        long perfRejected = ENTRIES.values().stream().filter(e -> e.state == PassState.PERF_REJECTED || e.perfGateBypassed).count();
         long blacklisted = ENTRIES.values().stream().filter(e -> e.state == PassState.BLACKLISTED).count();
         double hitRate = (totalHits + totalMisses) > 0
             ? (totalHits * 100.0) / (totalHits + totalMisses)

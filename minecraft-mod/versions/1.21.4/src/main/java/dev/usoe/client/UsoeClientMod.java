@@ -194,6 +194,10 @@ public final class UsoeClientMod implements ClientModInitializer {
                 return;
             }
             lastAnalyzedPack = packName;
+            // Auto-load saved user profile for this (GPU, shaderpack) pair if one exists (keeps STRICT default otherwise, F-07).
+            if (UsoePresetManager.loadActiveProfile()) {
+                LOGGER.info("[USOE] Auto-loaded saved profile for '{}' on '{}'", packName, gpuRendererName);
+            }
             Path packPath = Iris.getShaderpacksDirectory().resolve(packName);
             boolean isZip = Files.isRegularFile(packPath) && packName.toLowerCase().endsWith(".zip");
             if ((Files.isDirectory(packPath) || isZip) && nativeBridge != null) {

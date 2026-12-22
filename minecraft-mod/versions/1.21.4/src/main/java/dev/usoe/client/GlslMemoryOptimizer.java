@@ -148,7 +148,7 @@ public final class GlslMemoryOptimizer {
         }
         shadersVisited++;
 
-        String out = source;
+        String out = stripCommentsPreservingLines(source);
         long localPow = 0;
         long localSqrt = 0;
         long localConst = 0;
@@ -308,6 +308,42 @@ public final class GlslMemoryOptimizer {
             return out;
         }
         return source;
+    }
+
+    /**
+     * Removes {@code //} and {@code /* ... *\/} comments while preserving newlines so regex
+     * rewrites never match commented-out code and GLSL driver line numbers stay accurate.
+     */
+    private static String stripCommentsPreservingLines(String src) {
+        int n = src.length();
+        StringBuilder sb = new StringBuilder(n);
+        int i = 0;
+        while (i < n) {
+            char c = src.charAt(i);
+            if (c == '/' && i + 1 < n) {
+                char next = src.charAt(i + 1);
+                if (next == '/') {
+                    i += 2;
+                    while (i < n && src.charAt(i) != '\n') {
+                        i++;
+                    }
+                    continue;
+                } else if (next == '*') {
+                    i += 2;
+                    while (i + 1 < n && !(src.charAt(i) == '*' && src.charAt(i + 1) == '/')) {
+                        if (src.charAt(i) == '\n') {
+                            sb.append('\n');
+                        }
+                        i++;
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
     }
 
     public static String formatStatus() {
