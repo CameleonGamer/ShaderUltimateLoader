@@ -67,7 +67,7 @@ public final class UsoePresetManager {
                 ShadowPassCache.setCamCellBlocks(2);
                 ShadowPassCache.setWarmupOnChunk(2);
                 ShadowPassCache.setRefreshCooldownFrames(1);
-                ShadowPassCache.setAmortizeShadowCompInterval(2);
+                ShadowPassCache.setAmortizeShadowCompInterval(1);
                 ShadowPassCache.setEnabled(true);
 
                 ShaderLodController.setMode(ShaderLodController.Mode.MEDIUM);
@@ -92,7 +92,7 @@ public final class UsoePresetManager {
                 ShadowPassCache.setSunStepTicks(30);
                 ShadowPassCache.setWarmupOnChunk(2);
                 ShadowPassCache.setRefreshCooldownFrames(1);
-                ShadowPassCache.setAmortizeShadowCompInterval(3);
+                ShadowPassCache.setAmortizeShadowCompInterval(1);
                 ShadowPassCache.setEnabled(true);
 
                 ShaderLodController.setMode(ShaderLodController.Mode.HIGH);
@@ -107,7 +107,7 @@ public final class UsoePresetManager {
             }
             case TURBO -> {
                 CompositePassCache.setMode(CompositePassCache.Mode.PERF);
-                CompositePassCache.setPerfInterval(3);
+                CompositePassCache.setPerfInterval(2);
                 CompositePassCache.setPerfSkipDeferred(true);
                 CompositePassCache.setEnabled(true);
 
@@ -117,7 +117,7 @@ public final class UsoePresetManager {
                 ShadowPassCache.setSunStepTicks(40);
                 ShadowPassCache.setWarmupOnChunk(1);
                 ShadowPassCache.setRefreshCooldownFrames(0);
-                ShadowPassCache.setAmortizeShadowCompInterval(4);
+                ShadowPassCache.setAmortizeShadowCompInterval(1);
                 ShadowPassCache.setEnabled(true);
 
                 ShaderLodController.setMode(ShaderLodController.Mode.HIGH);
