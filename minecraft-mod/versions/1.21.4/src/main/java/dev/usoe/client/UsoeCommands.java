@@ -284,6 +284,14 @@ public final class UsoeCommands {
                             ctx.getSource().sendFeedback(Text.literal("§b[USOE]§r ShadowCache PERF cooldown=" + f + " frame(s) (lisse les 1% lows en déplacement)."));
                             return 1;
                         })))
+                .then(ClientCommandManager.literal("amortize")
+                    .then(ClientCommandManager.argument("n", IntegerArgumentType.integer(1, 8))
+                        .executes(ctx -> {
+                            int n = IntegerArgumentType.getInteger(ctx, "n");
+                            ShadowPassCache.setAmortizeShadowCompInterval(n);
+                            ctx.getSource().sendFeedback(Text.literal("§e[USOE]§r ShadowComp amortize = §e1/" + n + "§r" + (n == 1 ? " (OFF, chaque frame)." : " (compute GI exécuté 1 frame sur " + n + ", sans clear intermédiaire — idéal rethinking-voxels).")));
+                            return 1;
+                        })))
                 .then(ClientCommandManager.literal("maxage")
                     .then(ClientCommandManager.argument("frames", IntegerArgumentType.integer(0, 600))
                         .executes(ctx -> {

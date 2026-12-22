@@ -126,6 +126,7 @@ public abstract class ShadowCompositeCacheMixin implements ShadowCompositeAccess
     private void usoe$resetQuadIndex(CallbackInfo ci) {
         usoe$quadIndex = 0;
         usoe$passIndex = -1;
+        ShadowPassCache.onShadowCompRenderAll();
     }
 
     @Redirect(
@@ -152,7 +153,7 @@ public abstract class ShadowCompositeCacheMixin implements ShadowCompositeAccess
         remap = false
     )
     private void usoe$redirectShadowCompDispatch(ComputeProgram program, float width, float height) {
-        if (ShadowPassCache.shouldSkipShadowCompPass(usoe$passIndex)) {
+        if (ShadowPassCache.shouldSkipShadowCompPass(usoe$passIndex) || ShadowPassCache.shouldSkipAmortizedShadowComp()) {
             return;
         }
         program.dispatch(width, height);

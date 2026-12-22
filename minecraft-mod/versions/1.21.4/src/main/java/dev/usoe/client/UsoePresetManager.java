@@ -50,6 +50,7 @@ public final class UsoePresetManager {
                 CompositePassCache.setMode(CompositePassCache.Mode.STRICT);
                 CompositePassCache.setEnabled(false);
                 ShadowPassCache.setMode(ShadowPassCache.Mode.STRICT);
+                ShadowPassCache.setAmortizeShadowCompInterval(1);
                 ShadowPassCache.setEnabled(false);
                 ShaderLodController.setMode(ShaderLodController.Mode.OFF);
                 GlslMemoryOptimizer.setMode(GlslMemoryOptimizer.Mode.OFF);
@@ -66,6 +67,7 @@ public final class UsoePresetManager {
                 ShadowPassCache.setCamCellBlocks(2);
                 ShadowPassCache.setWarmupOnChunk(2);
                 ShadowPassCache.setRefreshCooldownFrames(1);
+                ShadowPassCache.setAmortizeShadowCompInterval(2);
                 ShadowPassCache.setEnabled(true);
 
                 ShaderLodController.setMode(ShaderLodController.Mode.MEDIUM);
@@ -90,6 +92,7 @@ public final class UsoePresetManager {
                 ShadowPassCache.setSunStepTicks(30);
                 ShadowPassCache.setWarmupOnChunk(2);
                 ShadowPassCache.setRefreshCooldownFrames(1);
+                ShadowPassCache.setAmortizeShadowCompInterval(3);
                 ShadowPassCache.setEnabled(true);
 
                 ShaderLodController.setMode(ShaderLodController.Mode.HIGH);
@@ -114,6 +117,7 @@ public final class UsoePresetManager {
                 ShadowPassCache.setSunStepTicks(40);
                 ShadowPassCache.setWarmupOnChunk(1);
                 ShadowPassCache.setRefreshCooldownFrames(0);
+                ShadowPassCache.setAmortizeShadowCompInterval(4);
                 ShadowPassCache.setEnabled(true);
 
                 ShaderLodController.setMode(ShaderLodController.Mode.HIGH);
@@ -160,6 +164,7 @@ public final class UsoePresetManager {
             + "  \"shadowSunStep\": " + ShadowPassCache.getSunStepTicks() + ",\n"
             + "  \"shadowWarmup\": " + ShadowPassCache.getWarmupOnChunk() + ",\n"
             + "  \"shadowCooldown\": " + ShadowPassCache.getRefreshCooldownFrames() + ",\n"
+            + "  \"shadowAmortize\": " + ShadowPassCache.getAmortizeShadowCompInterval() + ",\n"
             + "  \"lodMode\": \"" + ShaderLodController.getMode().name() + "\",\n"
             + "  \"lodBehind\": " + ShaderLodController.isCullBehindCameraEnabled() + ",\n"
             + "  \"lodOcclusion\": " + ShaderLodController.isCullOccludedEntitiesEnabled() + ",\n"
@@ -192,6 +197,7 @@ public final class UsoePresetManager {
             ShadowPassCache.setSunStepTicks(getInt(json, "shadowSunStep", 20));
             ShadowPassCache.setWarmupOnChunk(getInt(json, "shadowWarmup", 4));
             ShadowPassCache.setRefreshCooldownFrames(getInt(json, "shadowCooldown", 2));
+            ShadowPassCache.setAmortizeShadowCompInterval(getInt(json, "shadowAmortize", 1));
             ShadowPassCache.setEnabled(getBool(json, "shadowEnabled", false));
 
             ShaderLodController.setMode(parseEnum(ShaderLodController.Mode.class, getStr(json, "lodMode"), ShaderLodController.Mode.OFF));

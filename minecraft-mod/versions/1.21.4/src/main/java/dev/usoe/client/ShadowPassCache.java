@@ -374,6 +374,13 @@ public final class ShadowPassCache {
     public static boolean isCurrentPackAutoBypassed() {
         return mode == Mode.PERF && !allowUnsafeVoxelGi && activeShadowCompHasCompute && !activeDoubleBuffered3dIds.isEmpty();
     }
+    // Amortized shadowcomp compute interval (1 = disabled / every frame, 2..8 = run compute 1 frame out of N).
+    // Works independently of ShadowCache AUTO_SKIP so stateful voxel-GI packs (rethinking-voxels) can save 2-2.5ms!
+    private static int amortizeShadowCompInterval = 1;
+    private static long amortizeFrameCounter = 0L;
+    private static boolean amortizeSkipThisFrame = false;
+    private static long amortizedSkippedDispatches = 0L;
+
     public static void setLiveEntitiesMode(boolean v) {
         if (liveEntitiesMode != v) {
             liveEntitiesMode = v;
@@ -565,7 +572,37 @@ public final class ShadowPassCache {
      * (e.g., {@code occupancyVolume}, {@code voxelCols}) on frames where {@code ShadowRenderer}
      * is skipped from cache. Non-shadow custom images are always cleared normally.
      */
+    public static int getAmortizeShadowCompInterval() {
+        return amortizeShadowCompInterval;
+    }
+
+    public static void setAmortizeShadowCompInterval(int interval) {
+        amortizeShadowCompInterval = Math.max(1, Math.min(8, interval));
+        amortizeSkipThisFrame = false;
+    }
+
+    public static void onShadowCompRenderAll() {
+        if (amortizeShadowCompInterval <= 1) {
+            amortizeSkipThisFrame = false;
+            return;
+        }
+        amortizeFrameCounter++;
+        amortizeSkipThisFrame = (amortizeFrameCounter % amortizeShadowCompInterval) != 0;
+    }
+
+    public static boolean shouldSkipAmortizedShadowComp() {
+        if (amortizeShadowCompInterval > 1 && amortizeSkipThisFrame) {
+            amortizedSkippedDispatches++;
+            return true;
+        }
+        return false;
+    }
+
     public static boolean shouldSkipClearImage(int textureId) {
+        if (amortizeShadowCompInterval > 1 && amortizeSkipThisFrame && activeShadowImageIds.contains(textureId)) {
+            skippedClears++;
+            return true;
+        }
         if (!enabled || !skipClearEnabled || !framePredictionValid || !framePredictedHit) {
             return false;
         }
@@ -1128,6 +1165,10 @@ public final class ShadowPassCache {
      * Bit {@code i} of {@code skipShadowCompMask} skips {@code shadowcomp#i} when {@code skipShadowCompOnHit} is true.
      */
     public static boolean shouldSkipShadowCompPass(int passIndex) {
+        if (amortizeShadowCompInterval > 1 && amortizeSkipThisFrame) {
+            amortizedSkippedDispatches++;
+            return true;
+        }
         if (!enabled || mode != Mode.PERF || !liveEntitiesMode || !frameLiveEntityHit || !skipShadowCompOnHit) {
             return false;
         }
@@ -1554,10 +1595,11 @@ public final class ShadowPassCache {
         double savedPerFrameMs = total > 0 ? savedTotalMs / total : 0.0;
         String extra = mode == Mode.STRICT
             ? ("state=" + strictState + (strictRejectReason.isEmpty() ? "" : "(" + strictRejectReason + ")"))
-            : String.format("cell=%db sun=%dt warmup=%d cool=%d maxAge=%d ent=%s voxelGi=%s comp=%s(0x%02x)",
+            : String.format("cell=%db sun=%dt warmup=%d cool=%d maxAge=%d ent=%s voxelGi=%s amort=1/%d(skip=%d) comp=%s(0x%02x)",
                 camCellBlocks, sunStepTicks, warmupOnChunk, refreshCooldownFrames, maxFreezeFrames,
                 liveEntitiesMode ? "LIVE" : "CACHED",
                 allowUnsafeVoxelGi ? "UNSAFE_ON" : "AUTO_SKIP",
+                amortizeShadowCompInterval, amortizedSkippedDispatches,
                 skipShadowCompOnHit ? "SKIP" : "KEEP",
                 skipShadowCompMask);
         return String.format(
