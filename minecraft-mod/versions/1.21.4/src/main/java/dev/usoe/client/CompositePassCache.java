@@ -189,6 +189,8 @@ public final class CompositePassCache {
             if (perfBlitQ1 != 0) { GL15.glDeleteQueries(perfBlitQ1); perfBlitQ1 = 0; }
             perfShaderPending = false;
             perfBlitPending = false;
+            perfShaderDone = false;
+            perfBlitDone = false;
             for (BackupTarget b : backups) {
                 if (b != null) b.destroy();
             }
@@ -335,6 +337,9 @@ public final class CompositePassCache {
                 if (tid != 0) {
                     int[] meta = TEX_META_CACHE.get(tid);
                     if (meta == null) {
+                        if (TEX_META_CACHE.size() > 256) {
+                            TEX_META_CACHE.clear();
+                        }
                         int prevTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
                         GL11.glBindTexture(GL11.GL_TEXTURE_2D, tid);
                         int tw = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
@@ -536,19 +541,21 @@ public final class CompositePassCache {
             }
         }
         if (entry.perfShaderDone && entry.perfBlitDone && !entry.perfGateBypassed) {
-            // In PERF mode we pay 1 snapshot + 1 blit per refresh cycle -> require shader > blit * 1.15 to win on iGPUs
+            // Account for full refresh-cycle bandwidth cost (1 snapshot + (interval - 1) blits) on shared-memory iGPUs.
+            double requiredFactor = (perfInterval <= 2) ? 2.10 : 1.35;
             double speedup = entry.perfBlitMs > 0.0001 ? entry.perfShaderMs / entry.perfBlitMs : 0.0;
             entry.measuredSpeedup = speedup;
-            if (entry.perfBlitMs > 0.0001 && entry.perfShaderMs < entry.perfBlitMs * 1.15) {
+            if (entry.perfBlitMs > 0.0001 && entry.perfShaderMs < entry.perfBlitMs * requiredFactor) {
                 entry.perfGateBypassed = true;
-                entry.blacklistReason = String.format("PERF dual-gate skipped: shader=%.3fms < blit=%.3fms*1.15 (%.2fx)",
-                    entry.perfShaderMs, entry.perfBlitMs, speedup);
+                entry.blacklistReason = String.format("PERF dual-gate skipped: shader=%.3fms < blit=%.3fms*%.2f (%.2fx)",
+                    entry.perfShaderMs, entry.perfBlitMs, requiredFactor, speedup);
                 entry.destroyBackups();
-                UsoeClientMod.LOGGER.info("[USOE] Cache PERF bypassed fast pass '{}' (shader={}ms blit={}ms speedup={}x < 1.15x)",
+                UsoeClientMod.LOGGER.info("[USOE] Cache PERF bypassed fast pass '{}' (shader={}ms blit={}ms speedup={}x < {}x)",
                     passName,
                     String.format("%.3f", entry.perfShaderMs),
                     String.format("%.3f", entry.perfBlitMs),
-                    String.format("%.2f", speedup));
+                    String.format("%.2f", speedup),
+                    String.format("%.2f", requiredFactor));
             }
         }
     }

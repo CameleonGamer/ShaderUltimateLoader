@@ -197,6 +197,12 @@ public final class UsoeClientMod implements ClientModInitializer {
             // Auto-load saved user profile for this (GPU, shaderpack) pair if one exists (keeps STRICT default otherwise, F-07).
             if (UsoePresetManager.loadActiveProfile()) {
                 LOGGER.info("[USOE] Auto-loaded saved profile for '{}' on '{}'", packName, gpuRendererName);
+                var mc = net.minecraft.client.MinecraftClient.getInstance();
+                if (mc != null && mc.player != null && GlslMemoryOptimizer.isEnabled()) {
+                    mc.player.sendMessage(net.minecraft.text.Text.literal(
+                        "§a[USOE]§r Profil auto-chargé pour §f" + packName + "§r — appuyez sur §fF3+R§r pour appliquer GLSL=" + GlslMemoryOptimizer.getMode() + "."
+                    ), false);
+                }
             }
             Path packPath = Iris.getShaderpacksDirectory().resolve(packName);
             boolean isZip = Files.isRegularFile(packPath) && packName.toLowerCase().endsWith(".zip");

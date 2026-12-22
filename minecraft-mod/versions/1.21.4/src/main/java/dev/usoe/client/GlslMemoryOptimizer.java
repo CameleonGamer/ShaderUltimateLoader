@@ -61,9 +61,9 @@ public final class GlslMemoryOptimizer {
         Pattern.CASE_INSENSITIVE
     );
 
-    // Hardcoded expensive loops: for (int i = 0; i < N; ...) where N >= 12
+    // Hardcoded expensive loops: for (int i = 0; i < N; ...) or (i <= N) where N >= 12
     private static final Pattern HARD_FOR_LOOP = Pattern.compile(
-        "(for\\s*\\(\\s*(?:int|uint)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*0\\s*;\\s*\\2\\s*<\\s*)(\\d+)(\\s*;)"
+        "(for\\s*\\(\\s*(?:int|uint)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*0\\s*;\\s*\\2\\s*<=?\\s*)(\\d+)(\\s*;)"
     );
 
     private static Mode mode = Mode.OFF;
@@ -330,6 +330,7 @@ public final class GlslMemoryOptimizer {
                     continue;
                 } else if (next == '*') {
                     i += 2;
+                    sb.append(' ');
                     while (i + 1 < n && !(src.charAt(i) == '*' && src.charAt(i + 1) == '/')) {
                         if (src.charAt(i) == '\n') {
                             sb.append('\n');
